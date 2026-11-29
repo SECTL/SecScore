@@ -24,6 +24,7 @@ interface student {
   name: string
   student_no?: string | null
   alias?: string | null
+  group_name?: string | null
   score: number
 }
 
@@ -103,7 +104,16 @@ export const ScoreManager: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
         if (stuRes.success) setStudents(stuRes.data)
         if (reaRes.success) setReasons(reaRes.data)
         if (eveRes.success) setEvents(eveRes.data)
-        if (groupRes?.success) setGroupScores(groupRes.data || [])
+        if (groupRes?.success) {
+          // 只展示当前仍有学生的小组：group_scores 里可能残留已无学生的历史组名。
+          const studentRows: student[] = Array.isArray(stuRes.data) ? stuRes.data : []
+          const currentGroups = new Set(
+            studentRows.map((item) => item.group_name?.trim() || "").filter((name) => name !== "")
+          )
+          setGroupScores(
+            (groupRes.data || []).filter((row: groupScore) => currentGroups.has(row.group_name))
+          )
+        }
       } catch (e) {
         console.error("Failed to fetch data:", e)
       } finally {

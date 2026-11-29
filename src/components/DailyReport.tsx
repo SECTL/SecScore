@@ -14,7 +14,6 @@ type Student = {
 }
 type EventRow = { student_name: string; reason_content: string; delta: number; event_time: string }
 type GroupEvent = { group_name: string; reason_content: string; delta: number; event_time: string }
-type GroupScore = { group_name: string; score: number }
 type ReportData = {
   students: Array<Student & { period: number; today: number; rank: number }>
   groups: Array<{ name: string; total: number; average: number; independentScore: number; today: number; totalRank: number; averageRank: number }>
@@ -52,9 +51,8 @@ export function DailyReport(): React.JSX.Element {
     if (!api?.boardQuerySql) return
     setLoading(true)
     try {
-      const [studentRes, groupScoreRes] = await Promise.all([
+      const [studentRes] = await Promise.all([
         api.boardQuerySql({ sql: "SELECT id, name, group_name, extra_json FROM students ORDER BY name", limit: 500 }),
-        api.boardQuerySql({ sql: "SELECT group_name, score FROM group_scores", limit: 500 }),
       ])
       const queryAll = async (sql: string) => {
         const rows: any[] = []
@@ -65,10 +63,9 @@ export function DailyReport(): React.JSX.Element {
           if ((page.data || []).length < 500) return rows
         }
       }
-      const results = [studentRes, groupScoreRes]
+      const results = [studentRes]
       if (results.some((result) => !result?.success)) throw new Error(results.find((result) => !result?.success)?.message || "报表数据读取失败")
       const students = (studentRes.data || []) as Student[]
-      const groupScores = (groupScoreRes.data || []) as GroupScore[]
       const startOfSelectedDay = new Date(`${selectedDay}T00:00:00`)
       const endOfSelectedDay = new Date(startOfSelectedDay)
       endOfSelectedDay.setDate(endOfSelectedDay.getDate() + 1)
@@ -120,7 +117,9 @@ export function DailyReport(): React.JSX.Element {
         .sort((a, b) => b.period - a.period || a.name.localeCompare(b.name, "zh-CN"))
       const studentRanks = rankValues(rankedStudents.map((student) => student.period))
       const ranked = rankedStudents.map((student, index) => ({ ...student, rank: studentRanks[index] }))
-      const groupNames = Array.from(new Set([...students.map((student) => student.group_name).filter((name): name is string => Boolean(name)), ...groupScores.map((row) => row.group_name), ...groupBalanceRows.map((row) => row.group_name)]))
+      // 小组只以当前学生所属的分组为准：group_scores / group_score_events 里可能残留
+      // 已无学生的历史组名（改名或误建的空组），并进列表会显示成"幽灵组"。
+      const groupNames = Array.from(new Set(students.map((student) => student.group_name).filter((name): name is string => Boolean(name))))
       const groups = groupNames.map((name) => {
         const included = students.filter((student) => student.group_name === name && !isExcluded(student.extra_json))
         const individualTotal = included.reduce((sum, student) => sum + (periodByStudent.get(student.name) || 0), 0)
