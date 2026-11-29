@@ -650,6 +650,29 @@ pub async fn sync_apply_remote_operation(
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        "group.rename" => {
+            // 其他设备发起的小组改名：本地按同样规则迁移积分行与积分事件，目标已存在时合并。
+            let old_name = operation
+                .payload
+                .get("old_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            let new_name = operation
+                .payload
+                .get("new_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default();
+            if !old_name.is_empty() && !new_name.is_empty() && old_name != new_name {
+                crate::commands::group::rename_group_scores_in_txn(
+                    &transaction,
+                    old_name,
+                    new_name,
+                )
+                .await?;
+            }
+        }
         "student.upsert" | "student.delete" | "reason.upsert" | "reason.delete"
         | "score.revoke" => {
             apply_edit_operation(

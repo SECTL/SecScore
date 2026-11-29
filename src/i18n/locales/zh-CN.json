@@ -693,6 +693,7 @@
     "groupScoreSaveFailed": "小组积分操作失败",
     "groupBoardSaveSuccess": "已更新 {{count}} 名学生的小组",
     "groupBoardSaveFailed": "保存失败，{{failed}} 名学生未更新",
+    "groupBoardRenameFailed": "重命名分组“{{name}}”失败：{{error}}",
     "noGroup": "未分组",
     "editAvatarTitle": "设置头像 - {{name}}",
     "avatarUpload": "上传图片",

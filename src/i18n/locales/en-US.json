@@ -679,6 +679,7 @@
     "groupBoardNoChanges": "No group changes",
     "groupBoardSaveSuccess": "Updated groups for {{count}} students",
     "groupBoardSaveFailed": "Save failed, {{failed}} students were not updated",
+    "groupBoardRenameFailed": "Failed to rename group \"{{name}}\": {{error}}",
     "noGroup": "Ungrouped",
     "editAvatarTitle": "Set Avatar - {{name}}",
     "avatarUpload": "Upload Image",

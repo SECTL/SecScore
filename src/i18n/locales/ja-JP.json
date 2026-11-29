@@ -640,6 +640,7 @@
     "groupBoardNoChanges": "グループに変更はありません",
     "groupBoardSaveSuccess": "{{count}} 名の生徒のグループを更新しました",
     "groupBoardSaveFailed": "保存に失敗、{{failed}} 名の生徒が更新されませんでした",
+    "groupBoardRenameFailed": "グループ「{{name}}」の名前変更に失敗しました：{{error}}",
     "noGroup": "未グループ",
     "editAvatarTitle": "アバターを設定 - {{name}}",
     "avatarUpload": "画像をアップロード",

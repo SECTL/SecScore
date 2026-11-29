@@ -104,15 +104,115 @@ pub async fn group_score_rename(
     let old_name = data.old_name.trim();
     let new_name = data.new_name.trim();
     if old_name.is_empty() || new_name.is_empty() || old_name == new_name { return Ok(IpcResponse::success(())); }
+    let local_write_lock = { state.read().local_write_lock.clone() };
+    let _guard = local_write_lock.lock().await;
     let state_guard = state.read();
     let db_guard = state_guard.db.read();
     let Some(conn) = db_guard.as_ref() else { return Ok(IpcResponse::error("Database not connected")); };
-    let backend = conn.get_database_backend();
+    rename_group_scores(conn, old_name, new_name).await?;
+    Ok(IpcResponse::success(()))
+}
+
+/// 把小组积分表与事件表中的分组名从 `old_name` 改为 `new_name`。
+///
+/// `group_scores.group_name` 是主键，历史数据里可能残留同名但已无学生的小组行，
+/// 直接 UPDATE 会触发主键冲突（UNIQUE constraint failed: group_scores.group_name），
+/// 因此目标已存在时改为合并积分并删除源行。
+pub(crate) async fn rename_group_scores(
+    conn: &sea_orm::DatabaseConnection,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), String> {
     let txn = conn.begin().await.map_err(|e| e.to_string())?;
-    let sql = if backend == DatabaseBackend::Sqlite { "UPDATE group_scores SET group_name = ? WHERE group_name = ?" } else { "UPDATE group_scores SET group_name = $1 WHERE group_name = $2" };
-    txn.execute(statement(backend, sql, vec![new_name.to_string().into(), old_name.to_string().into()])).await.map_err(|e| e.to_string())?;
+    rename_group_scores_in_txn(&txn, old_name, new_name).await?;
+    txn.commit().await.map_err(|e| e.to_string())
+}
+
+/// `rename_group_scores` 的事务内版本，供已有的同步事务直接复用。
+pub(crate) async fn rename_group_scores_in_txn(
+    txn: &sea_orm::DatabaseTransaction,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), String> {
+    let backend = txn.get_database_backend();
+    let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+
+    let select_sql = if backend == DatabaseBackend::Sqlite { "SELECT score FROM group_scores WHERE group_name = ?" } else { "SELECT score FROM group_scores WHERE group_name = $1" };
+    let source_score = txn.query_one(statement(backend, select_sql, vec![old_name.to_string().into()])).await.map_err(|e| e.to_string())?
+        .map(|row| row.try_get::<i32>("", "score")).transpose().map_err(|e| e.to_string())?;
+
+    if let Some(source_score) = source_score {
+        let exists_sql = if backend == DatabaseBackend::Sqlite { "SELECT 1 AS x FROM group_scores WHERE group_name = ?" } else { "SELECT 1 AS x FROM group_scores WHERE group_name = $1" };
+        let target_exists = txn.query_one(statement(backend, exists_sql, vec![new_name.to_string().into()])).await.map_err(|e| e.to_string())?.is_some();
+        if target_exists {
+            let merge_sql = if backend == DatabaseBackend::Sqlite { "UPDATE group_scores SET score = score + ?, updated_at = ? WHERE group_name = ?" } else { "UPDATE group_scores SET score = score + $1, updated_at = $2 WHERE group_name = $3" };
+            txn.execute(statement(backend, merge_sql, vec![source_score.into(), now.clone().into(), new_name.to_string().into()])).await.map_err(|e| e.to_string())?;
+            let delete_sql = if backend == DatabaseBackend::Sqlite { "DELETE FROM group_scores WHERE group_name = ?" } else { "DELETE FROM group_scores WHERE group_name = $1" };
+            txn.execute(statement(backend, delete_sql, vec![old_name.to_string().into()])).await.map_err(|e| e.to_string())?;
+        } else {
+            let rename_sql = if backend == DatabaseBackend::Sqlite { "UPDATE group_scores SET group_name = ?, updated_at = ? WHERE group_name = ?" } else { "UPDATE group_scores SET group_name = $1, updated_at = $2 WHERE group_name = $3" };
+            txn.execute(statement(backend, rename_sql, vec![new_name.to_string().into(), now.clone().into(), old_name.to_string().into()])).await.map_err(|e| e.to_string())?;
+        }
+    }
+
     let sql = if backend == DatabaseBackend::Sqlite { "UPDATE group_score_events SET group_name = ? WHERE group_name = ?" } else { "UPDATE group_score_events SET group_name = $1 WHERE group_name = $2" };
     txn.execute(statement(backend, sql, vec![new_name.to_string().into(), old_name.to_string().into()])).await.map_err(|e| e.to_string())?;
-    txn.commit().await.map_err(|e| e.to_string())?;
-    Ok(IpcResponse::success(()))
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rename_group_scores;
+    use sea_orm::{ConnectionTrait, Database, DatabaseConnection, Statement};
+
+    async fn setup() -> DatabaseConnection {
+        let conn = Database::connect("sqlite::memory:").await.expect("connect sqlite memory");
+        for sql in [
+            "CREATE TABLE group_scores (group_name TEXT PRIMARY KEY, score INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)",
+            "CREATE TABLE group_score_events (id INTEGER PRIMARY KEY AUTOINCREMENT, uuid TEXT NOT NULL UNIQUE, group_name TEXT NOT NULL, reason_content TEXT NOT NULL, delta INTEGER NOT NULL, val_prev INTEGER NOT NULL, val_curr INTEGER NOT NULL, event_time TEXT NOT NULL, settlement_id INTEGER)",
+            "INSERT INTO group_scores (group_name, score, updated_at) VALUES ('一组', 10, '2026-01-01')",
+            "INSERT INTO group_scores (group_name, score, updated_at) VALUES ('二组', 5, '2026-01-01')",
+            "INSERT INTO group_score_events (uuid, group_name, reason_content, delta, val_prev, val_curr, event_time) VALUES ('u1', '一组', 'r', 10, 0, 10, '2026-01-01')",
+        ] {
+            conn.execute(Statement::from_string(conn.get_database_backend(), sql))
+                .await
+                .expect("seed sql");
+        }
+        conn
+    }
+
+    async fn group_row(conn: &DatabaseConnection, name: &str) -> Option<i32> {
+        conn.query_one(Statement::from_sql_and_values(
+            conn.get_database_backend(),
+            "SELECT score FROM group_scores WHERE group_name = ?",
+            vec![name.into()],
+        ))
+        .await
+        .expect("query group row")
+        .map(|row| row.try_get::<i32>("", "score").expect("score int"))
+    }
+
+    #[tokio::test]
+    async fn rename_to_new_name_updates_group_and_events() {
+        let conn = setup().await;
+        rename_group_scores(&conn, "一组", "三组").await.expect("rename");
+        assert_eq!(group_row(&conn, "一组").await, None);
+        assert_eq!(group_row(&conn, "三组").await, Some(10));
+        assert_eq!(group_row(&conn, "二组").await, Some(5));
+    }
+
+    #[tokio::test]
+    async fn rename_to_existing_name_merges_instead_of_conflicting() {
+        let conn = setup().await;
+        rename_group_scores(&conn, "一组", "二组").await.expect("rename merges");
+        assert_eq!(group_row(&conn, "一组").await, None);
+        assert_eq!(group_row(&conn, "二组").await, Some(15));
+    }
+
+    #[tokio::test]
+    async fn rename_works_when_source_group_has_no_score_row() {
+        let conn = setup().await;
+        rename_group_scores(&conn, "无积分组", "三组").await.expect("rename without source row");
+        assert_eq!(group_row(&conn, "三组").await, None);
+    }
 }

@@ -23,6 +23,7 @@ import {
   EditOutlined,
 } from "@ant-design/icons"
 import { useTranslation } from "react-i18next"
+import { syncClient } from "../services/syncClient"
 import { TagEditorDialog } from "./TagEditorDialog"
 import { getAvatarFromExtraJson, setAvatarInExtraJson } from "../utils/studentAvatar"
 import { normalizeStudentAliases } from "../utils/studentSearch"
@@ -711,6 +712,7 @@ export const StudentManager: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
     }
 
     setGroupBoardSaving(true)
+    let renamingGroup = ""
     try {
       const renamedGroups = groupBoardOrder
         .filter((groupKey) => groupKey !== UNGROUPED_KEY)
@@ -723,10 +725,23 @@ export const StudentManager: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
           return oldNames.size === 1 ? [{ oldName: [...oldNames][0], newName }] : []
         })
       for (const rename of renamedGroups) {
-        await (window as any).api.renameGroupScore({
+        renamingGroup = rename.newName
+        const renameResult = await (window as any).api.renameGroupScore({
           old_name: rename.oldName,
           new_name: rename.newName,
         })
+        if (renameResult && renameResult.success === false) {
+          throw new Error(renameResult.message || rename.newName)
+        }
+        void syncClient.enqueueGroupRename({
+          old_name: rename.oldName,
+          new_name: rename.newName,
+        })
+      }
+      renamingGroup = ""
+      if (renamedGroups.length > 0) {
+        // 组名只存在于积分事件里，改名后尽快上传快照，避免云端仍保留旧组名。
+        syncClient.requestSnapshot()
       }
       const results = await Promise.allSettled(
         changedStudents.map((student) => {
@@ -759,6 +774,16 @@ export const StudentManager: React.FC<{ canEdit: boolean }> = ({ canEdit }) => {
       }
       fetchStudents()
       emitDataUpdated("students")
+    } catch (error) {
+      console.error("[GroupBoard] save failed", error)
+      const reason =
+        error instanceof Error ? error.message : typeof error === "string" ? error : ""
+      messageApi.error(
+        t("students.groupBoardRenameFailed", {
+          error: reason,
+          name: renamingGroup,
+        })
+      )
     } finally {
       setGroupBoardSaving(false)
     }

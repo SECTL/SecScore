@@ -69,3 +69,6 @@ src-tauri/.secscore-workspace/
 .secscore-workspace/
 src-tauri/gen/
 dist-web/
+
+# 本地 agent 说明（含服务器信息，不提交）
+agents.local.md

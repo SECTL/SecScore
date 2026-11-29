@@ -86,9 +86,9 @@ interface PendingOperation {
   op_id: string
   client_seq: number
   lamport: number
-  entity_type: "student"
+  entity_type: "student" | "group"
   entity_id: string
-  operation_type: "score.adjust" | "reward.redeem"
+  operation_type: "score.adjust" | "reward.redeem" | "group.rename"
   payload: Record<string, unknown>
   client_created_at: string
 }
@@ -369,6 +369,44 @@ class SyncClient {
       syncLog("error", "积分操作加入待同步队列失败", {
         operation_type: operation.operation_type,
         student_name: input.student_name,
+        error: String(error),
+      })
+    }
+  }
+
+  /**
+   * 小组改名：作为一条独立操作上报，服务端和其他设备据此迁移小组积分事件上的组名，
+   * 不再依赖"下一次上传完整快照"才把新组名带过去。
+   */
+  async enqueueGroupRename(input: {
+    old_name: string
+    new_name: string
+    operation_id?: string
+  }): Promise<void> {
+    const oldName = input.old_name.trim()
+    const newName = input.new_name.trim()
+    if (!oldName || !newName || oldName === newName) return
+    const clientSeq = this.getNextSequence()
+    const lamport = Math.max(Number(getScopedValue("ss_sync_lamport", "0")), clientSeq) + 1
+    setScopedValue("ss_sync_lamport", String(lamport))
+    const operation: PendingOperation = {
+      op_id: input.operation_id || newUuid(),
+      client_seq: clientSeq,
+      lamport,
+      entity_type: "group",
+      entity_id: newUuid(),
+      operation_type: "group.rename",
+      payload: { old_name: oldName, new_name: newName },
+      client_created_at: new Date().toISOString(),
+    }
+    try {
+      this.appendOperation(operation)
+      void this.syncNow()
+    } catch (error) {
+      syncLog("error", "小组改名加入待同步队列失败", {
+        operation_type: "group.rename",
+        old_name: oldName,
+        new_name: newName,
         error: String(error),
       })
     }
