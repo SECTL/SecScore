@@ -538,6 +538,7 @@
     "undoLastHint": "最新の操作を元に戻す：{{name}} {{delta}}",
     "undoUnavailable": "元に戻せるポイント操作がありません",
     "undoLastSuccess": "最後のポイント操作を元に戻しました",
+    "undoBatchSuccess": "直前の操作のポイント記録 {{count}} 件を元に戻しました",
     "multiSelect": "複数選択",
     "batchMode": "バッチモード",
     "selectAll": "全選択",

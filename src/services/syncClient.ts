@@ -88,7 +88,7 @@ interface PendingOperation {
   lamport: number
   entity_type: "student" | "group"
   entity_id: string
-  operation_type: "score.adjust" | "reward.redeem" | "group.rename"
+  operation_type: "score.adjust" | "reward.redeem" | "score.revoke" | "group.rename"
   payload: Record<string, unknown>
   client_created_at: string
 }
@@ -407,6 +407,35 @@ class SyncClient {
         operation_type: "group.rename",
         old_name: oldName,
         new_name: newName,
+        error: String(error),
+      })
+    }
+  }
+
+  /**
+   * 撤销一条积分记录：作为独立操作上报，服务端据此在快照里删除该事件并记删除标记，
+   * 其他设备收到后同步删除。撤销必须先于快照上传，否则快照会把它带回云端。
+   */
+  async enqueueEventRevoke(input: {
+    event_uuid: string
+    student_name: string
+    delta: number
+  }): Promise<void> {
+    if (!input.event_uuid) return
+    const operation = this.createOperation("score.revoke", input.student_name, {
+      event_uuid: input.event_uuid,
+      student_name: input.student_name,
+      // 仅供本地与网页端乐观显示；服务端按原记录计算。
+      score_delta: -input.delta,
+      reward_delta: -input.delta,
+    })
+    try {
+      this.appendOperation(operation)
+      void this.syncNow()
+    } catch (error) {
+      syncLog("error", "撤销积分记录加入待同步队列失败", {
+        operation_type: "score.revoke",
+        event_uuid: input.event_uuid,
         error: String(error),
       })
     }

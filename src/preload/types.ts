@@ -442,7 +442,7 @@ const api = {
     delta: number
     studentName?: string
     reasonContent?: string
-  }): Promise<{ success: boolean; data?: number; message?: string }> => {
+  }): Promise<{ success: boolean; data?: number; message?: string; uuid?: string }> => {
     const normalized = {
       student_name: String(data.student_name ?? data.studentName ?? "").trim(),
       reason_content: String(data.reason_content ?? data.reasonContent ?? "").trim(),
@@ -461,7 +461,7 @@ const api = {
         operation_id: normalized.operation_id,
       })
     }
-    return result
+    return { ...result, uuid: normalized.operation_id }
   },
   syncApplyRemoteOperation: (operation: {
     operation_id: string
@@ -473,7 +473,25 @@ const api = {
   syncApplySnapshot: (
     snapshot: Record<string, unknown>
   ): Promise<{ success: boolean; message?: string }> => invoke("sync_apply_snapshot", { snapshot }),
-  deleteEvent: (uuid: string): Promise<{ success: boolean }> => invoke("event_delete", { uuid }),
+  deleteEvent: async (
+    uuid: string
+  ): Promise<{ success: boolean; message?: string; data?: { uuid: string } }> => {
+    const result = await invoke<{
+      success: boolean
+      message?: string
+      data?: { uuid: string; student_name: string; delta: number }
+    }>("event_delete", { uuid })
+    // 撤销必须作为同步操作上报，否则云端快照仍保留这条记录，
+    // 下一次拉取快照时会按 uuid 把它重新插回本地。
+    if (result.success && result.data) {
+      void syncClient.enqueueEventRevoke({
+        event_uuid: result.data.uuid,
+        student_name: result.data.student_name,
+        delta: result.data.delta,
+      })
+    }
+    return result
+  },
   queryEventsByStudent: (params: {
     student_name?: string
     limit?: number

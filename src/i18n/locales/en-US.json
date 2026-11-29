@@ -554,6 +554,7 @@
     "undoLastHint": "Undo latest: {{name}} {{delta}}",
     "undoUnavailable": "No points operation available to undo",
     "undoLastSuccess": "Last points operation has been undone",
+    "undoBatchSuccess": "Undid {{count}} points operations from the last action",
     "multiSelect": "Multi-select",
     "batchMode": "Batch Mode",
     "selectAll": "Select All",

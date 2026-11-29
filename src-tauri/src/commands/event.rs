@@ -240,11 +240,18 @@ pub async fn event_create(
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct DeletedScoreEvent {
+    pub uuid: String,
+    pub student_name: String,
+    pub delta: i32,
+}
+
 #[tauri::command]
 pub async fn event_delete(
     state: State<'_, Arc<RwLock<AppState>>>,
     uuid: String,
-) -> Result<IpcResponse<()>, String> {
+) -> Result<IpcResponse<DeletedScoreEvent>, String> {
     if !check_points_permission(&state) {
         return Ok(IpcResponse::error("Permission denied: points required"));
     }
@@ -293,7 +300,11 @@ pub async fn event_delete(
 
                 txn.commit().await.map_err(|e| e.to_string())?;
                 realtime_dual_write_sync_if_legacy(state.inner()).await?;
-                Ok(IpcResponse::success_empty())
+                Ok(IpcResponse::success(DeletedScoreEvent {
+                    uuid: event.uuid,
+                    student_name: event.student_name,
+                    delta: event.delta,
+                }))
             }
             Ok(None) => Ok(IpcResponse::error("Event not found")),
             Err(e) => Ok(IpcResponse::error(&format!("Database error: {}", e))),

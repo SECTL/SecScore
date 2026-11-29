@@ -83,6 +83,40 @@ const isGroupScoreExcluded = (extraJson?: string | null) => {
   }
 }
 
+// 记录"上一步操作"产生的全部积分事件。一次批量加分 = N 条事件，
+// 撤销时要一起撤掉，只删最后一条会让其余学生留在加分状态。
+const LAST_OPERATION_UUIDS_KEY = "ss_last_operation_uuids"
+
+const classScopedKey = (key: string) => {
+  let classId = "default"
+  try {
+    classId = localStorage.getItem("ss_current_class_id") || "default"
+  } catch {
+    /* 存储不可用时退化为全局键 */
+  }
+  return `${key}:${classId}`
+}
+
+const saveLastOperationUuids = (uuids: string[]) => {
+  try {
+    if (uuids.length === 0) localStorage.removeItem(classScopedKey(LAST_OPERATION_UUIDS_KEY))
+    else
+      localStorage.setItem(classScopedKey(LAST_OPERATION_UUIDS_KEY), JSON.stringify(uuids.slice(-200)))
+  } catch {
+    /* 存储配额不足时放弃，撤销退化为只撤最新一条 */
+  }
+}
+
+const readLastOperationUuids = (): string[] => {
+  try {
+    const raw = localStorage.getItem(classScopedKey(LAST_OPERATION_UUIDS_KEY))
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : []
+  } catch {
+    return []
+  }
+}
+
 interface reason {
   id: number
   content: string
@@ -2479,6 +2513,7 @@ export const Home: React.FC<HomeProps> = ({
     logHome("performSubmit:start", { studentCount: targetStudents.length, delta, content })
     try {
       let successCount = 0
+      const createdUuids: string[] = []
 
       for (const student of targetStudents) {
         const multiplier = batchMode ? (studentMultipliers[student.id] ?? 1) : 1
@@ -2504,8 +2539,13 @@ export const Home: React.FC<HomeProps> = ({
           success: Boolean(res?.success),
           message: (res as any)?.message,
         })
-        if (res.success) successCount += 1
+        if (res.success) {
+          successCount += 1
+          if (res.uuid) createdUuids.push(res.uuid)
+        }
       }
+
+      if (createdUuids.length > 0) saveLastOperationUuids(createdUuids)
 
       if (successCount > 0) {
         const completedQuickStudentId =
@@ -2577,20 +2617,40 @@ export const Home: React.FC<HomeProps> = ({
       messageApi.error(t("common.readOnly"))
       return
     }
-    if (!latestEvent) {
+    // 上一步若是批量操作，这里一次撤掉该批次的全部事件；否则回退到只撤最新一条。
+    const batchUuids = readLastOperationUuids()
+    const targetUuids =
+      batchUuids.length > 0 ? batchUuids : latestEvent ? [latestEvent.uuid] : []
+    if (targetUuids.length === 0) {
       messageApi.warning(t("home.undoUnavailable"))
       return
     }
 
     setUndoLoading(true)
-    const res = await (window as any).api.deleteEvent(latestEvent.uuid)
-    if (res.success) {
-      messageApi.success(t("home.undoLastSuccess"))
+    let undone = 0
+    let failure: string | null = null
+    for (const uuid of targetUuids) {
+      const res = await (window as any).api.deleteEvent(uuid)
+      if (res.success) undone += 1
+      else if (!failure) failure = (res as any).message || null
+    }
+
+    if (undone > 0) {
+      saveLastOperationUuids([])
+      messageApi.success(
+        undone > 1
+          ? t("home.undoBatchSuccess", { count: undone })
+          : t("home.undoLastSuccess")
+      )
       fetchData(true)
       fetchLatestEvent()
       emitDataUpdated("events")
     } else {
-      messageApi.error((res as any).message || t("score.undoFailed"))
+      // 这批记录可能已经被结算或被其他设备撤销，清掉记录避免一直撤销失败。
+      saveLastOperationUuids([])
+      messageApi.error(failure || t("score.undoFailed"))
+      fetchData(true)
+      fetchLatestEvent()
     }
     setUndoLoading(false)
   }

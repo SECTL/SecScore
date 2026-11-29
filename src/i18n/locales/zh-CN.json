@@ -554,6 +554,7 @@
     "undoLastHint": "撤销上一条：{{name}} {{delta}}",
     "undoUnavailable": "当前没有可撤销的积分操作",
     "undoLastSuccess": "已撤销上一步积分操作",
+    "undoBatchSuccess": "已撤销上一步的 {{count}} 条积分操作",
     "multiSelect": "多选",
     "batchMode": "多选模式",
     "selectAll": "全选",
