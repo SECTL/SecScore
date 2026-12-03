@@ -45,6 +45,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            deep_link_take_pending_invites,
             student_query,
             student_create,
             student_update,
@@ -274,8 +275,42 @@ fn setup_lan_http_server(app: &mut App) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+/// 尚未被前端处理的班级邀请深链接（`secscore://invite/<token>`）。
+///
+/// 冷启动时操作系统可能在前端注册监听之前就投递链接，事件会丢失；
+/// 因此邀请链接先缓存在这里，由前端就绪后通过命令取走。
+#[derive(Default)]
+pub struct PendingInviteLinks(pub parking_lot::Mutex<Vec<String>>);
+
+const MAX_PENDING_INVITE_LINKS: usize = 8;
+
+fn is_invite_deep_link(url: &str) -> bool {
+    url.starts_with("secscore://invite/")
+}
+
+fn remember_invite_link(handle: &tauri::AppHandle, url: &str) {
+    if !is_invite_deep_link(url) {
+        return;
+    }
+    if let Some(pending) = handle.try_state::<PendingInviteLinks>() {
+        let mut links = pending.0.lock();
+        if !links.iter().any(|existing| existing == url) {
+            links.push(url.to_string());
+        }
+        let overflow = links.len().saturating_sub(MAX_PENDING_INVITE_LINKS);
+        links.drain(..overflow);
+    }
+}
+
+/// 取走并清空缓存的邀请深链接。
+#[tauri::command]
+fn deep_link_take_pending_invites(pending: tauri::State<'_, PendingInviteLinks>) -> Vec<String> {
+    std::mem::take(&mut *pending.0.lock())
+}
+
 fn setup_deep_link(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
+    app.manage(PendingInviteLinks::default());
 
     #[cfg(desktop)]
     {
@@ -285,6 +320,13 @@ fn setup_deep_link(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         // `tauri:dev` 运行时也能接收 secscore:// 回调。
         app.deep_link().register_all()?;
 
+        // 以链接冷启动时（Windows / Linux 通过启动参数）先缓存邀请链接。
+        if let Ok(Some(urls)) = app.deep_link().get_current() {
+            for url in urls {
+                remember_invite_link(&handle, url.as_str());
+            }
+        }
+
         app.deep_link().on_open_url(move |event| {
             let url = event
                 .urls()
@@ -292,6 +334,7 @@ fn setup_deep_link(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 .map(|u| u.to_string())
                 .unwrap_or_default();
             if !url.is_empty() {
+                remember_invite_link(&handle, &url);
                 let _ = handle.emit("deep-link://new-url", url);
             }
         });

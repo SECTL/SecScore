@@ -1,3 +1,4 @@
+import { isClassRole, type ClassRole } from "../../services/classApi"
 import { useCallback, useEffect, useState } from "react"
 import { pinyin } from "pinyin-pro"
 
@@ -37,6 +38,7 @@ export interface ManageReason {
 export interface ManageClass {
   id: string
   name: string
+  role?: ClassRole
 }
 
 export interface ManageData {
@@ -146,7 +148,11 @@ export function useManageData(): ManageData {
           }))
         : prev.reasons,
       classes: clsRes?.success
-        ? (clsRes.data.classes as any[]).map((c) => ({ id: String(c.id), name: String(c.name) }))
+        ? (clsRes.data.classes as any[]).map((c) => ({
+            id: String(c.id),
+            name: String(c.name),
+            role: isClassRole(c.role) ? c.role : undefined,
+          }))
         : prev.classes,
       currentClassId: clsRes?.success ? String(clsRes.data.current) : prev.currentClassId,
       loading: false,

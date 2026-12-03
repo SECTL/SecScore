@@ -8,8 +8,15 @@ import {
   SwapOutlined,
   CheckOutlined,
   DownOutlined,
+  UserOutlined,
 } from "@ant-design/icons"
 import { useManageData } from "./data"
+import {
+  ROLE_LABELS,
+  memberName,
+  type ClassMember,
+  type ClassMembersResponse,
+} from "../../services/classApi"
 import { BottomSheet } from "./BottomSheet"
 import { StudentsTab } from "./StudentsTab"
 import { HistoryTab } from "./HistoryTab"
@@ -90,6 +97,30 @@ export default function WebManage(): React.JSX.Element {
     } else go()
   }
 
+  const currentRole = currentClass?.role
+  const [membersOpen, setMembersOpen] = useState(false)
+  const [members, setMembers] = useState<ClassMember[] | null>(null)
+  const [membersError, setMembersError] = useState<string | null>(null)
+
+  const openMembers = () => {
+    // 班级弹层关闭时会 history.back() 掉它压入的记录，等回退完成再打开成员弹层，
+    // 否则回退触发的 popstate 会把刚打开的成员弹层一起关掉。
+    const show = () => setMembersOpen(true)
+    if (window.history.state?.ssManageSheet) {
+      window.addEventListener("popstate", () => setTimeout(show, 0), { once: true })
+    } else show()
+    setClassSheetOpen(false)
+    setMembers(null)
+    setMembersError(null)
+    void (window as any).api
+      .webListMembers()
+      .then((res: { success: boolean; data?: ClassMembersResponse; message?: string }) => {
+        if (res?.success && res.data) setMembers(res.data.members)
+        else setMembersError(res?.message || "加载失败")
+      })
+      .catch((error: unknown) => setMembersError(String(error)))
+  }
+
   const switchClass = (id: string) => {
     if (id === data.currentClassId) {
       setClassSheetOpen(false)
@@ -117,6 +148,12 @@ export default function WebManage(): React.JSX.Element {
           <DownOutlined style={{ fontSize: 10 }} />
         </button>
       </header>
+
+      {currentRole === "viewer" && (
+        <div className="ssm-readonly-banner" role="note">
+          你是该班级的只读成员，只能查看，不能修改。如需记分请联系班级管理员。
+        </div>
+      )}
 
       <main className="ssm-scroll" key={tab} ref={scrollRef}>
         {data.error && !data.students.length ? (
@@ -176,7 +213,14 @@ export default function WebManage(): React.JSX.Element {
                   <TeamOutlined />
                 </span>
                 <span className="ssm-row-main">
-                  <span className="ssm-row-title">{c.name}</span>
+                  <span className="ssm-row-title">
+                    {c.name}
+                    {c.role && (
+                      <span className={`ssm-badge${c.role === "viewer" ? "" : " is-info"}`}>
+                        {ROLE_LABELS[c.role]}
+                      </span>
+                    )}
+                  </span>
                   {active && <span className="ssm-row-sub">当前班级</span>}
                   {switchingId === c.id && <span className="ssm-row-sub">正在切换…</span>}
                 </span>
@@ -184,6 +228,42 @@ export default function WebManage(): React.JSX.Element {
               </button>
             )
           })}
+          {data.currentClassId && (
+            <button type="button" className="ssm-row ssm-row-btn" onClick={openMembers}>
+              <span className="ssm-avatar">
+                <UserOutlined />
+              </span>
+              <span className="ssm-row-main">
+                <span className="ssm-row-title">查看本班成员</span>
+                <span className="ssm-row-sub">成员管理与邀请请在桌面端操作</span>
+              </span>
+            </button>
+          )}
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={membersOpen}
+        title={`${currentClass?.name ?? "班级"} · 成员`}
+        onClose={() => setMembersOpen(false)}
+      >
+        <div className="ssm-list">
+          {membersError && <div className="ssm-empty">加载失败：{membersError}</div>}
+          {!membersError && members === null && <div className="ssm-empty">正在加载…</div>}
+          {members?.map((member) => (
+            <div key={member.user_id} className="ssm-row">
+              <span className="ssm-avatar">
+                <UserOutlined />
+              </span>
+              <span className="ssm-row-main">
+                <span className="ssm-row-title">
+                  {memberName(member.display_name, member.user_id)}
+                  {member.is_me && <span className="ssm-badge is-info">我</span>}
+                </span>
+                <span className="ssm-row-sub">{ROLE_LABELS[member.role]}</span>
+              </span>
+            </div>
+          ))}
         </div>
       </BottomSheet>
     </div>

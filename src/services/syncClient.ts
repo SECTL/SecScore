@@ -58,6 +58,8 @@ export interface SyncStatus {
   serverUrl: string
   lastSyncAt: string | null
   lastError: string | null
+  /** 当前账号在当前在线班级是只读成员（viewer），不上传任何修改。 */
+  readOnly: boolean
 }
 
 const syncLog = (
@@ -168,26 +170,41 @@ class SyncClient {
     serverUrl: DEFAULT_SERVER_URL,
     lastSyncAt: null,
     lastError: null,
+    readOnly: false,
   }
+  /** 服务器以 insufficient_role 拒绝过写入的云端班级：本地角色刷新前按只读处理。 */
+  private readonly serverReadOnlyClassIds = new Set<string>()
 
   getStatus(): SyncStatus {
     return { ...this.status }
   }
 
-  private async getRemoteClassId(): Promise<string | null> {
+  private async getRemoteClassContext(): Promise<{ classId: string | null; readOnly: boolean }> {
     try {
       const result = await (window as any).api?.workspaceGetState?.()
       const current = result?.success
         ? result.data?.classes?.find((item: { is_current?: boolean }) => item.is_current)
         : null
-      return current?.remote_id || null
+      const classId: string | null = current?.remote_id || null
+      if (classId && current?.role && current.role !== "viewer") {
+        // 本地角色已刷新为可写，解除之前因 insufficient_role 设置的只读。
+        this.serverReadOnlyClassIds.delete(classId)
+      }
+      const readOnly =
+        Boolean(classId) &&
+        (current?.role === "viewer" || this.serverReadOnlyClassIds.has(classId as string))
+      return { classId, readOnly }
     } catch (error) {
       syncLog("warn", "读取当前云端班级失败", {
         local_class_id: getCurrentClassId(),
         error: String(error),
       })
-      return null
+      return { classId: null, readOnly: false }
     }
+  }
+
+  private async getRemoteClassId(): Promise<string | null> {
+    return (await this.getRemoteClassContext()).classId
   }
 
   subscribeStatus(listener: (status: SyncStatus) => void): () => void {
@@ -654,7 +671,13 @@ class SyncClient {
     )
   }
 
-  private async pullSnapshot(expectedContextGeneration = this.syncContextGeneration): Promise<void> {
+  /**
+   * @param ignoreOutbox 只读成员的待同步操作永远不会被服务器接受，不能让它们阻止应用服务器快照。
+   */
+  private async pullSnapshot(
+    expectedContextGeneration = this.syncContextGeneration,
+    ignoreOutbox = false
+  ): Promise<void> {
     const api = (window as any).api
     if (!api?.syncApplySnapshot) return
     const classId = await this.getRemoteClassId()
@@ -694,7 +717,7 @@ class SyncClient {
         })
         throw new Error(message)
       }
-      if (getJson<PendingOperation[]>(OUTBOX_KEY, []).length > 0) {
+      if (!ignoreOutbox && getJson<PendingOperation[]>(OUTBOX_KEY, []).length > 0) {
         syncLog("info", "拉取快照响应已收到，但存在待同步积分操作，跳过本地快照写入", {
           local_class_id: getCurrentClassId(),
           remote_class_id: classId,
@@ -1128,7 +1151,8 @@ class SyncClient {
       cursor: Number(getScopedValue(CURSOR_KEY, "0")),
     })
     try {
-      const classId = await this.getRemoteClassId()
+      const { classId, readOnly } = await this.getRemoteClassContext()
+      if (this.status.readOnly !== readOnly) this.updateStatus({ readOnly })
       if (!classId) {
         this.updateStatus({
           state: "unbound",
@@ -1155,8 +1179,9 @@ class SyncClient {
         requestedSnapshotPull ||
         (now - this.lastSnapshotAt >= 5 * 60_000 &&
           now - this.lastSnapshotAttemptAt >= SNAPSHOT_RETRY_INTERVAL_MS)
-      const outbox = getJson<PendingOperation[]>(OUTBOX_KEY, [])
-      // 永远先发增量请求，快照只能在增量完成后执行，避免积分操作排队在大快照之后。
+      // 只读成员只拉取变更：服务器会拒绝其上传，且带操作的请求整体失败会连带拉取也失败。
+      // 已有的待同步操作保留在本地，若之后被提升为记分员可继续上传。
+      const outbox = readOnly ? [] : getJson<PendingOperation[]>(OUTBOX_KEY, [])
       const syncController = new AbortController()
       this.syncAbortController = syncController
       const syncTimeout = window.setTimeout(() => syncController.abort(), SYNC_REQUEST_TIMEOUT_MS)
@@ -1182,6 +1207,23 @@ class SyncClient {
       })
       if (!response.ok) {
         const errorMessage = `sync HTTP ${response.status}: ${responseText.slice(0, 500)}`
+        if (response.status === 403 && responseText.includes("insufficient_role")) {
+          // 角色在服务器上已被降为只读：之后只拉取，并通知界面刷新班级角色。
+          this.serverReadOnlyClassIds.add(classId)
+          this.syncRequested = true
+          this.updateStatus({
+            readOnly: true,
+            lastError: "你在该班级是只读成员，本地修改不会上传",
+          })
+          syncLog("warn", "服务器拒绝写入：当前账号是只读成员", {
+            local_class_id: getCurrentClassId(),
+            remote_class_id: classId,
+            request_id: requestId,
+            pending_operations: outbox.length,
+          })
+          window.dispatchEvent(new CustomEvent("ss:class-role-stale", { detail: { classId } }))
+          return
+        }
         // 403 还可能只是当前账号不是该班级成员，不能因此熔断整个账号的同步。
         const isAuthError = response.status === 401
         if (isAuthError) {
@@ -1215,11 +1257,12 @@ class SyncClient {
         return
       }
       await this.applySyncResponse(result)
-      if (shouldSnapshot && getJson<PendingOperation[]>(OUTBOX_KEY, []).length === 0) {
+      if (shouldSnapshot && (readOnly || getJson<PendingOperation[]>(OUTBOX_KEY, []).length === 0)) {
         this.lastSnapshotAttemptAt = Date.now()
         try {
-          if (requestedSnapshotPull && !requestedSnapshot) {
-            await this.pullSnapshot(contextGeneration)
+          if (readOnly || (requestedSnapshotPull && !requestedSnapshot)) {
+            // 只读成员不上传本地快照，直接以服务器数据为准。
+            await this.pullSnapshot(contextGeneration, readOnly)
           } else {
             await this.syncSnapshot(contextGeneration)
           }

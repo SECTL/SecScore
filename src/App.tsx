@@ -38,6 +38,7 @@ import { MOBILE_NAV_ITEMS, MobileNavKey, sanitizeMobileNavKeys } from "./shared/
 import { resolveStoredFontFamily } from "./shared/fontFamily"
 import { getPluginRuntime } from "./plugins/runtime"
 import { useIsMobileViewport } from "./hooks/useResponsive"
+import { parseInviteToken, setPendingInvite } from "./services/classApi"
 
 const DEFAULT_MOBILE_BOTTOM_NAV_ITEMS: MobileNavKey[] = MOBILE_NAV_ITEMS.map((item) => item.key)
 const DEFAULT_MOBILE_BOTTOM_PRIMARY_KEYS: MobileNavKey[] = DEFAULT_MOBILE_BOTTOM_NAV_ITEMS.slice(
@@ -410,9 +411,29 @@ function MainContent(): React.JSX.Element {
     let disposed = false
     let unlisten: (() => void) | null = null
 
+    // 班级邀请：冷启动时链接可能先于监听到达，原生层会缓存，这里统一取走处理。
+    const consumePendingInvites = () => {
+      if (typeof api.deepLinkTakePendingInvites !== "function") return
+      void api
+        .deepLinkTakePendingInvites()
+        .then((urls: string[]) => {
+          const token = urls
+            .map((item) => parseInviteToken(item))
+            .filter((item): item is string => Boolean(item))
+            .pop()
+          if (token && !disposed) setPendingInvite(token)
+        })
+        .catch(() => void 0)
+    }
+    consumePendingInvites()
+
     api
       .onDeepLink((url: string) => {
         console.log("[DeepLink] Received URL:", url)
+        if (url.startsWith("secscore://invite/")) {
+          consumePendingInvites()
+          return
+        }
         if (url.startsWith("secscore://oauth")) {
           // 解析 OAuth 回调参数
           const urlObj = new URL(url)

@@ -171,7 +171,11 @@ export interface ClassRecord {
   db_path: string
   is_current: boolean
   is_member: boolean
+  /** 当前账号在在线班级中的角色；本地班级或未知时为空。 */
+  role?: ClassRole | null
 }
+
+export type ClassRole = "owner" | "admin" | "editor" | "viewer"
 
 export interface WorkspaceState {
   current_account_id: string
@@ -208,11 +212,18 @@ const api = {
   workspaceAddOnlineClass: (
     name: string,
     remoteId: string,
-    joinCode: string
+    joinCode: string,
+    role?: ClassRole | null
   ): Promise<{ success: boolean; data?: WorkspaceState; message?: string }> =>
-    invoke("workspace_add_online_class", { name, remoteId, joinCode }),
+    invoke("workspace_add_online_class", { name, remoteId, joinCode, role: role ?? null }),
   workspaceUpsertOnlineClasses: (
-    classes: Array<{ name: string; remote_id: string; join_code: string; status: string }>
+    classes: Array<{
+      name: string
+      remote_id: string
+      join_code: string
+      status: string
+      role?: ClassRole | null
+    }>
   ): Promise<{ success: boolean; data?: WorkspaceState; message?: string }> =>
     invoke("workspace_upsert_online_classes", { classes }),
   workspaceUpsertOnlineClass: (
@@ -899,6 +910,8 @@ const api = {
       callback(event.payload || {})
     })
   },
+  /** 取走原生层缓存的班级邀请深链接（secscore://invite/<token>）。 */
+  deepLinkTakePendingInvites: (): Promise<string[]> => invoke("deep_link_take_pending_invites"),
   onDeepLink: (callback: (url: string) => void): Promise<UnlistenFn> => {
     return listen<string>("deep-link://new-url", (event) => {
       callback(event.payload)
@@ -1233,6 +1246,79 @@ const api = {
         throw new Error(`Unsupported legacy invoke channel: ${channel}`)
     }
   },
+}
+
+export const READ_ONLY_CLASS_MESSAGE = "你是该班级的只读成员，不能修改班级数据。如需记分请联系班级管理员调整角色。"
+
+// 当前班级是否只读（viewer）。写操作前检查；短暂缓存避免批量加分时反复查询目录库。
+const READ_ONLY_CACHE_MS = 3000
+let readOnlyCache: { value: boolean; at: number } | null = null
+
+const isCurrentClassReadOnly = async (): Promise<boolean> => {
+  if (readOnlyCache && Date.now() - readOnlyCache.at < READ_ONLY_CACHE_MS) {
+    return readOnlyCache.value
+  }
+  let value = false
+  try {
+    const result = await invoke<{ success: boolean; data?: WorkspaceState }>("workspace_get_state")
+    const current = result?.data?.classes?.find((item) => item.is_current)
+    value = current?.role === "viewer"
+  } catch {
+    // 读取失败时不阻断本地操作，服务器仍会拒绝只读成员的写入。
+    value = false
+  }
+  readOnlyCache = { value, at: Date.now() }
+  return value
+}
+
+try {
+  void listen("workspace:changed", () => {
+    readOnlyCache = null
+  }).catch(() => void 0)
+} catch {
+  // 非 Tauri 环境没有事件通道。
+}
+
+/** 会修改班级业务数据的接口：只读成员调用时直接返回失败，不写本地库也不进入同步队列。 */
+const READ_ONLY_GUARDED_METHODS = [
+  "createStudent",
+  "updateStudent",
+  "deleteStudent",
+  "importStudentsFromXlsx",
+  "tagsCreate",
+  "tagsDelete",
+  "tagsUpdateStudentTags",
+  "createReason",
+  "updateReason",
+  "deleteReason",
+  "rewardSettingCreate",
+  "rewardSettingUpdate",
+  "rewardSettingDelete",
+  "rewardRedeem",
+  "createEvent",
+  "deleteEvent",
+  "createGroupScore",
+  "renameGroupScore",
+  "boardSaveConfigs",
+  "createSettlement",
+  "autoScoreAddRule",
+  "autoScoreUpdateRule",
+  "autoScoreDeleteRule",
+  "autoScoreToggleRule",
+  "autoScoreSortRules",
+  "autoScoreRollbackBatch",
+  "autoScoreApplyBackfill",
+  "importDataJson",
+] as const satisfies ReadonlyArray<keyof typeof api>
+
+for (const method of READ_ONLY_GUARDED_METHODS) {
+  const original = api[method] as (...args: unknown[]) => Promise<unknown>
+  ;(api as Record<string, unknown>)[method] = async (...args: unknown[]) => {
+    if (await isCurrentClassReadOnly()) {
+      return { success: false, message: READ_ONLY_CLASS_MESSAGE }
+    }
+    return original(...args)
+  }
 }
 
 export default api

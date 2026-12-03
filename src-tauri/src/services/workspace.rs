@@ -29,6 +29,9 @@ pub struct ClassRecord {
     pub db_path: String,
     pub is_current: bool,
     pub is_member: bool,
+    /// 当前账号在该在线班级的角色（owner / admin / editor / viewer）。
+    /// 本地班级或尚未从服务器获取角色时为 `None`。
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +40,8 @@ pub struct OnlineClassInput {
     pub remote_id: String,
     pub join_code: String,
     pub status: String,
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +62,17 @@ pub struct WorkspaceService {
 
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+/// 只接受服务器定义的四种角色，其余一律视为未知（`None`）。
+fn normalize_role(role: Option<&str>) -> Option<&'static str> {
+    match role.map(str::trim) {
+        Some("owner") => Some("owner"),
+        Some("admin") => Some("admin"),
+        Some("editor") => Some("editor"),
+        Some("viewer") => Some("viewer"),
+        _ => None,
+    }
 }
 
 fn now() -> String {
@@ -148,6 +164,30 @@ impl WorkspaceService {
             ))
             .await
             .map_err(|e| e.to_string())?;
+
+        // 旧目录库补充成员角色列。
+        let has_role_column = catalog
+            .query_all(Statement::from_string(
+                DbBackend::Sqlite,
+                "PRAGMA table_info(workspace_memberships)",
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .any(|row| row.try_get_by::<String, _>("name").ok().as_deref() == Some("role"));
+        if !has_role_column {
+            catalog
+                .execute(Statement::from_string(
+                    DbBackend::Sqlite,
+                    "ALTER TABLE workspace_memberships ADD COLUMN role TEXT",
+                ))
+                .await
+                .map_err(|e| e.to_string())?;
+            info!(
+                event = "workspace_catalog_role_column_added",
+                "目录库已补充成员角色列"
+            );
+        }
 
         let account_count: i64 = catalog
             .query_one(Statement::from_string(
@@ -484,11 +524,37 @@ impl WorkspaceService {
         name: String,
         remote_id: String,
         join_code: String,
+        role: Option<String>,
     ) -> Result<DatabaseConnection, String> {
         let class_id = self
             .upsert_online_class(name, remote_id, join_code, "active".to_string())
             .await?;
+        self.set_membership_role(&class_id, role.as_deref()).await?;
         self.open_class(&class_id).await
+    }
+
+    /// 写入当前账号在某班级的角色；未知角色不覆盖已有值。
+    pub async fn set_membership_role(
+        &mut self,
+        class_id: &str,
+        role: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(role) = normalize_role(role) else {
+            return Ok(());
+        };
+        self.catalog
+            .execute(Statement::from_string(
+                DbBackend::Sqlite,
+                &format!(
+                    "UPDATE workspace_memberships SET role = {} WHERE account_id = {} AND class_id = {}",
+                    quote(role),
+                    quote(&self.current_account_id),
+                    quote(class_id)
+                ),
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub async fn upsert_online_class(
@@ -628,6 +694,7 @@ impl WorkspaceService {
                 "INSERT OR IGNORE INTO workspace_memberships (account_id, class_id, created_at) VALUES ({}, {}, {})",
                 quote(&self.current_account_id), quote(&id), quote(&timestamp)
             ))).await.map_err(|e| e.to_string())?;
+            self.set_membership_role(&id, class.role.as_deref()).await?;
         }
         Ok(())
     }
@@ -657,6 +724,7 @@ impl WorkspaceService {
             ))
             .await
             .map_err(|e| e.to_string())?;
+        self.set_membership_role(&class_id, Some("owner")).await?;
         let connection = self.open_class(&class_id).await?;
         info!(
             event = "workspace_mark_class_online_complete",
@@ -812,7 +880,7 @@ impl WorkspaceService {
             .query_all(Statement::from_string(
                 DbBackend::Sqlite,
                 &format!(
-                    "SELECT c.id, c.name, c.kind, c.remote_id, c.join_code, c.status, c.db_path, EXISTS(SELECT 1 FROM workspace_memberships m WHERE m.account_id = {} AND m.class_id = c.id) AS is_member FROM workspace_classes c ORDER BY c.updated_at DESC",
+                    "SELECT c.id, c.name, c.kind, c.remote_id, c.join_code, c.status, c.db_path, EXISTS(SELECT 1 FROM workspace_memberships m WHERE m.account_id = {0} AND m.class_id = c.id) AS is_member, (SELECT m.role FROM workspace_memberships m WHERE m.account_id = {0} AND m.class_id = c.id) AS role FROM workspace_classes c ORDER BY c.updated_at DESC",
                     quote(&self.current_account_id)
                 ),
             ))
@@ -835,6 +903,11 @@ impl WorkspaceService {
                 is_current: row.try_get_by::<String, _>("id").unwrap_or_default()
                     == self.current_class_id,
                 is_member: row.try_get_by::<i64, _>("is_member").unwrap_or(0) != 0,
+                role: row
+                    .try_get_by::<Option<String>, _>("role")
+                    .ok()
+                    .flatten()
+                    .filter(|role| normalize_role(Some(role)).is_some()),
             })
             .filter(|class| class.is_member && class.status != "deleted")
             .collect();

@@ -1,5 +1,17 @@
 // 验证用：把桌面 UI 的 window.api 适配到云端 Sync Server（/v1/web/bootstrap + /v1/sync）。
-import { AuthError, bootstrap, listClasses, openChanges, type Bootstrap, type ClassInfo } from "./api"
+import {
+  AuthError,
+  acceptInvite,
+  bootstrap,
+  listClasses,
+  listMembers,
+  openChanges,
+  previewInvite,
+  reportProfile,
+  type Bootstrap,
+  type ClassInfo,
+} from "./api"
+import { INVITE_STATUS_LABELS, ROLE_DESCRIPTIONS, ROLE_LABELS, parseInviteToken } from "../services/classApi"
 import {
   deviceId,
   enqueueEdit,
@@ -206,6 +218,8 @@ const cloudBase: Record<string, any> = {
     return Promise.resolve(ok(null))
   },
   webPendingOps: () => wrap(async () => getOutbox(await classId())),
+  webListMembers: () => wrap(async () => listMembers(await classId())),
+  webCurrentRole: () => wrap(async () => currentRole()),
   webSaveStudent: (data: {
     old_name?: string
     name: string
@@ -428,6 +442,39 @@ cloudBase.rewardRedeem =(data: { student_name: string; reward_id: number }) =>
 // 主页的「撤销」按钮走同一条撤销通道。
 cloudBase.deleteEvent = (uuid: string) => cloudBase.webRevokeEvent(uuid)
 
+const READ_ONLY_MESSAGE = "你是该班级的只读成员，不能修改班级数据"
+
+/** 当前班级中自己的角色；本地缓存没有该班级（如刚接受邀请）时向服务器重新获取。 */
+const currentRole = async (): Promise<ClassInfo["role"] | null> => {
+  const id = await classId()
+  let list = readStored<ClassInfo[]>(CLASSES_KEY)
+  if (!list?.some((item) => item.id === id)) {
+    try {
+      list = await cachedClasses()
+    } catch {
+      /* 离线且无缓存：交由服务器把关 */
+    }
+  }
+  return list?.find((item) => item.id === id)?.role ?? null
+}
+
+// 只读成员的写入直接拒绝，不进入离线队列（服务器同样会拒绝）。
+for (const key of [
+  "webSaveStudent",
+  "webDeleteStudent",
+  "webSaveReason",
+  "webDeleteReason",
+  "webRevokeEvent",
+  "createEvent",
+  "rewardRedeem",
+]) {
+  const original = cloudBase[key]
+  cloudBase[key] = async (...args: unknown[]) =>
+    (await currentRole()) === "viewer"
+      ? { success: false, message: READ_ONLY_MESSAGE }
+      : original(...args)
+}
+
 export const cloudApi = new Proxy(cloudBase, {
   get(target, prop, receiver) {
     if (prop in target) return Reflect.get(target, prop, receiver)
@@ -435,8 +482,17 @@ export const cloudApi = new Proxy(cloudBase, {
   },
 })
 
+const PENDING_INVITE_KEY = "ssw_pending_invite"
+const PROFILE_REPORTED_KEY = "ssw_profile_reported"
+
 /** 返回 false 表示正在跳转登录或处理回调。 */
 export const ensureLogin = async (): Promise<boolean> => {
+  // 邀请链接 /invite/<token>：先记下 token，登录回跳到首页后再处理。
+  if (location.pathname.startsWith("/invite/")) {
+    const token = parseInviteToken(location.pathname)
+    if (token) sessionStorage.setItem(PENDING_INVITE_KEY, token)
+    history.replaceState(null, "", "/")
+  }
   if (location.pathname === "/oauth/callback") {
     await handleCallback()
     location.replace("/")
@@ -452,7 +508,108 @@ export const ensureLogin = async (): Promise<boolean> => {
     return false
   }
   clearLoggedOut()
+  reportProfileOnce()
+  const pendingInvite = sessionStorage.getItem(PENDING_INVITE_KEY)
+  if (pendingInvite) {
+    void showInvitePage(pendingInvite)
+    return false
+  }
   return true
+}
+
+/** 每个会话上报一次昵称，供成员列表展示（只含昵称）。 */
+const reportProfileOnce = () => {
+  if (sessionStorage.getItem(PROFILE_REPORTED_KEY)) return
+  void getUserName()
+    .then(async (name) => {
+      if (!name) return
+      await reportProfile(name)
+      sessionStorage.setItem(PROFILE_REPORTED_KEY, "1")
+    })
+    .catch(() => void 0)
+}
+
+const escapeHtml = (value: string) =>
+  value.replace(/[&<>"']/g, (ch) =>
+    ch === "&" ? "&amp;" : ch === "<" ? "&lt;" : ch === ">" ? "&gt;" : ch === '"' ? "&quot;" : "&#39;"
+  )
+
+const PAGE_STYLE =
+  "height:var(--ss-app-height,100dvh);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;box-sizing:border-box;font-family:inherit;color:#1f2329;background:#f5f7fb;text-align:center"
+const PRIMARY_BUTTON =
+  "min-width:200px;height:44px;border:none;border-radius:999px;background:#1677ff;color:#fff;font-size:16px;cursor:pointer"
+const SECONDARY_BUTTON =
+  "min-width:200px;height:40px;border:1px solid #d0d3d6;border-radius:999px;background:#fff;color:#1f2329;font-size:15px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center"
+
+const finishInvite = (classIdToOpen?: string) => {
+  sessionStorage.removeItem(PENDING_INVITE_KEY)
+  if (classIdToOpen) localStorage.setItem(CLASS_KEY, classIdToOpen)
+  location.replace("/")
+}
+
+/** 邀请落地页：预览邀请并在网页端接受，或转到桌面端打开。 */
+const showInvitePage = async (token: string) => {
+  const root = document.getElementById("root") || document.body
+  const render = (inner: string) => {
+    root.innerHTML = `<div style="${PAGE_STYLE}"><img src="/favicon.svg" alt="" style="width:56px;height:56px" />${inner}</div>`
+  }
+  const bindCancel = () =>
+    document.getElementById("ssw-invite-cancel")?.addEventListener("click", () => finishInvite())
+  render(`<div style="font-size:16px;color:#646a73">正在读取邀请…</div>`)
+  try {
+    const preview = await previewInvite(token)
+    const roleLabel = ROLE_LABELS[preview.role] || preview.role
+    const usable = preview.status === "active"
+    render(`
+      <div style="font-size:18px;font-weight:600">${escapeHtml(preview.inviter_name || "班级管理员")} 邀请你加入</div>
+      <div style="font-size:22px;font-weight:700">${escapeHtml(preview.class_name)}</div>
+      <div style="font-size:15px">角色：<b>${escapeHtml(roleLabel)}</b></div>
+      <div style="font-size:13px;color:#646a73">${escapeHtml(ROLE_DESCRIPTIONS[preview.role] || "")}</div>
+      ${
+        preview.my_role
+          ? `<div style="font-size:13px;color:#646a73">你已是该班级的${escapeHtml(ROLE_LABELS[preview.my_role])}，接受只会提升角色</div>`
+          : ""
+      }
+      ${
+        usable
+          ? `<button id="ssw-invite-accept" type="button" style="${PRIMARY_BUTTON}">接受邀请</button>`
+          : `<div style="font-size:15px;color:#d4380d">该邀请${escapeHtml(INVITE_STATUS_LABELS[preview.status])}</div>`
+      }
+      <a href="secscore://invite/${encodeURIComponent(token)}" style="${SECONDARY_BUTTON}">在 SecScore 桌面端打开</a>
+      <button id="ssw-invite-cancel" type="button" style="${SECONDARY_BUTTON}">${preview.my_role ? "进入班级" : "暂不加入"}</button>
+      <div id="ssw-invite-error" style="font-size:13px;color:#d4380d"></div>`)
+    // 已是成员时「进入班级」直接切到该班级。
+    document
+      .getElementById("ssw-invite-cancel")
+      ?.addEventListener("click", () => finishInvite(preview.my_role ? preview.class_id : undefined), {
+        once: true,
+      })
+    const acceptButton = document.getElementById("ssw-invite-accept") as HTMLButtonElement | null
+    acceptButton?.addEventListener("click", async () => {
+      acceptButton.disabled = true
+      acceptButton.textContent = "正在加入…"
+      try {
+        const accepted = await acceptInvite(token)
+        // 刷新班级列表缓存，使新角色立即生效。
+        localStorage.removeItem(CLASSES_KEY)
+        finishInvite(accepted.class.id)
+      } catch (error) {
+        acceptButton.disabled = false
+        acceptButton.textContent = "接受邀请"
+        const box = document.getElementById("ssw-invite-error")
+        if (box) box.textContent = `加入失败：${String((error as Error).message || error)}`
+      }
+    })
+  } catch (error) {
+    const text = String((error as Error).message || error)
+    render(`
+      <div style="font-size:18px;font-weight:600">无法打开邀请</div>
+      <div style="font-size:14px;color:#646a73">${escapeHtml(
+        text.includes("too many") ? "尝试次数过多，请 10 分钟后再试" : "邀请链接无效、已过期或已被撤销"
+      )}</div>
+      <button id="ssw-invite-cancel" type="button" style="${PRIMARY_BUTTON}">返回首页</button>`)
+    bindCancel()
+  }
 }
 
 const showLoggedOutPage = () => {

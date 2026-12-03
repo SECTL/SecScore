@@ -1,4 +1,10 @@
 import { getSession, refresh, logout } from "./auth"
+import type {
+  ClassMembersResponse,
+  ClassRole,
+  InviteAccepted,
+  InvitePreview,
+} from "../services/classApi"
 
 export class AuthError extends Error {}
 
@@ -26,6 +32,9 @@ export interface ClassInfo {
   id: string
   name: string
   join_code: string
+  status?: string
+  /** 当前账号在该班级的角色。 */
+  role?: ClassRole
 }
 
 const call = async (path: string, init: RequestInit = {}, retry = true): Promise<Response> => {
@@ -66,7 +75,25 @@ const call = async (path: string, init: RequestInit = {}, retry = true): Promise
 
 export const listClasses = async (): Promise<ClassInfo[]> => {
   const data = await (await call("/v1/classes")).json()
-  return Array.isArray(data) ? data : data.classes || []
+  const list: ClassInfo[] = Array.isArray(data) ? data : data.classes || []
+  // 已删除的班级不再出现在网页端班级列表中（创建者在桌面端恢复）。
+  return list.filter((item) => item.status !== "deleted")
+}
+
+export const listMembers = async (classId: string): Promise<ClassMembersResponse> =>
+  (await call(`/v1/classes/${encodeURIComponent(classId)}/members`)).json()
+
+export const previewInvite = async (token: string): Promise<InvitePreview> =>
+  (await call(`/v1/invites/${encodeURIComponent(token)}`)).json()
+
+export const acceptInvite = async (token: string): Promise<InviteAccepted> =>
+  (await call(`/v1/invites/${encodeURIComponent(token)}/accept`, { method: "POST" })).json()
+
+export const reportProfile = async (displayName: string): Promise<void> => {
+  await call("/v1/me/profile", {
+    method: "PUT",
+    body: JSON.stringify({ display_name: displayName }),
+  })
 }
 
 export const bootstrap = async (classId: string): Promise<Bootstrap> =>

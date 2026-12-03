@@ -226,6 +226,7 @@ pub async fn workspace_add_online_class(
     name: String,
     remote_id: String,
     join_code: String,
+    role: Option<String>,
     state: State<'_, Arc<RwLock<AppState>>>,
 ) -> Result<IpcResponse<WorkspaceState>, String> {
     let state_arc = state.inner().clone();
@@ -241,7 +242,9 @@ pub async fn workspace_add_online_class(
             .write()
             .take()
             .ok_or_else(|| "工作空间尚未初始化".to_string())?;
-        let result = workspace.add_online_class(name, remote_id, join_code).await;
+        let result = workspace
+            .add_online_class(name, remote_id, join_code, role)
+            .await;
         *state_guard.workspace.write() = Some(workspace);
         result?
     };

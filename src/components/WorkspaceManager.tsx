@@ -1,11 +1,48 @@
-import { AppstoreOutlined, PlusOutlined, ReloadOutlined, SwapOutlined } from "@ant-design/icons"
-import { Button, Divider, Input, List, Modal, Space, Tag, message } from "antd"
+import {
+  AppstoreOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SwapOutlined,
+  TeamOutlined,
+} from "@ant-design/icons"
+import { Alert, Button, Divider, Input, List, Modal, Space, Tag, Typography, message } from "antd"
+import dayjs from "dayjs"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { OAuthLogin } from "./OAuth/OAuthLogin"
-import type { WorkspaceState } from "../preload/types"
+import { ClassMembersDrawer, type ClassMembersTarget } from "./ClassMembersDrawer"
+import type { ClassRecord, WorkspaceState } from "../preload/types"
 import { getBackendBaseUrl } from "../services/backendApi"
+import {
+  INVITE_STATUS_LABELS,
+  ROLE_COLORS,
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
+  classApi,
+  isClassRole,
+  parseInviteToken,
+  parseJoinCode,
+  roleAtLeast,
+  takePendingInvite,
+  type InvitePreview,
+  type RemoteClassSummary,
+} from "../services/classApi"
 import { sectlAuth } from "../services/sectlAuth"
 import { syncClient } from "../services/syncClient"
+
+/** 软删除后可恢复的天数，与服务器一致。 */
+const RESTORE_WINDOW_DAYS = 30
+
+/** 本地班级或角色未知时由服务器把关，界面不提前隐藏操作。 */
+const canAdminClass = (item: ClassRecord) =>
+  item.kind === "local" || !item.role || roleAtLeast(item.role, "admin")
+const canDeleteClass = (item: ClassRecord) =>
+  item.kind === "local" || !item.role || item.role === "owner"
+
+interface InviteFlow {
+  token: string
+  preview: InvitePreview | null
+  error: string | null
+}
 
 interface WorkspaceManagerProps {
   compact?: boolean
@@ -40,9 +77,15 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
   const [oauthSessionExpired, setOAuthSessionExpired] = useState(false)
   const [loadingId, setLoadingId] = useState<string | null>(null)
   const [newClassName, setNewClassName] = useState("")
-  const [joinCode, setJoinCode] = useState("")
+  const [joinInput, setJoinInput] = useState("")
   const [messageApi, contextHolder] = message.useMessage()
   const currentClassIdRef = useRef<string | null>(null)
+  const [remoteSummaries, setRemoteSummaries] = useState<Record<string, RemoteClassSummary>>({})
+  const [membersTarget, setMembersTarget] = useState<ClassMembersTarget | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<ClassRecord | null>(null)
+  const [deleteConfirmText, setDeleteConfirmText] = useState("")
+  const [inviteFlow, setInviteFlow] = useState<InviteFlow | null>(null)
+  const reportedProfilesRef = useRef(new Set<string>())
 
   const applyState = useCallback((next: WorkspaceState) => {
     const previousClassId = currentClassIdRef.current
@@ -275,6 +318,7 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
   const activeAccountId = state?.current_account_id
   const activeAccountKind = currentAccount?.kind
   const activeUserId = currentAccount?.user_id || undefined
+  const currentAccountName = currentAccount?.name
 
   const refreshRemoteClasses = useCallback(async () => {
     if (activeAccountKind !== "sectl" || !activeUserId) {
@@ -308,7 +352,14 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
         throw new Error("在线班级列表格式无效")
       }
 
-      const validClasses: Array<{ name: string; remote_id: string; join_code: string; status: string }> = []
+      const validClasses: Array<{
+        name: string
+        remote_id: string
+        join_code: string
+        status: string
+        role: string | null
+      }> = []
+      const summaries: Record<string, RemoteClassSummary> = {}
       for (const item of remoteClasses) {
         const name = typeof item?.name === "string" ? item.name.trim() : ""
         const remoteId = typeof item?.id === "string" ? item.id.trim() : ""
@@ -326,12 +377,30 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
           remote_id: remoteId,
           join_code: joinCode,
           status: typeof item.status === "string" ? item.status : "active",
+          role: isClassRole(item.role) ? item.role : null,
         })
+        summaries[remoteId] = {
+          ...item,
+          name,
+          id: remoteId,
+          join_code: joinCode,
+          role: isClassRole(item.role) ? item.role : undefined,
+        }
       }
+      setRemoteSummaries(summaries)
 
       const result = await (window as any).api.workspaceUpsertOnlineClasses(validClasses)
       if (!result?.success) throw new Error(result?.message || "缓存班级失败")
       if (result.data) applyState(result.data)
+      // 上报昵称，供其他成员在成员列表中识别（每个账号每次启动一次，只含昵称不含邮箱）。
+      const displayName = currentAccountName?.trim()
+      if (displayName && !reportedProfilesRef.current.has(activeUserId)) {
+        reportedProfilesRef.current.add(activeUserId)
+        void classApi.reportProfile(remoteRequest, displayName).catch((error) => {
+          reportedProfilesRef.current.delete(activeUserId)
+          workspaceLog("warn", "profile_report_failed", { error: String(error) })
+        })
+      }
       workspaceLog("info", "remote_classes_refresh_complete", {
         account_id: maskIdentifier(activeAccountId),
         remote_count: remoteClasses.length,
@@ -347,7 +416,15 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
       })
       throw error
     }
-  }, [activeAccountId, activeAccountKind, activeUserId, applyState, remoteRequest, restoreStoredToken])
+  }, [
+    activeAccountId,
+    activeAccountKind,
+    activeUserId,
+    applyState,
+    currentAccountName,
+    remoteRequest,
+    restoreStoredToken,
+  ])
 
   useEffect(() => {
     if (!activeAccountId || activeAccountKind !== "sectl") return
@@ -417,21 +494,110 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
     })
   }
 
-  const joinOnlineClass = () => {
-    if (joinCode.length !== 6) return
-    void run("join", async () => {
-      const joined = await remoteRequest("/v1/classes/join", {
-        method: "POST",
-        body: JSON.stringify({ join_code: joinCode }),
-      })
-      const result = await (window as any).api.workspaceAddOnlineClass(
-        joined.name,
-        joined.id,
-        joined.join_code
-      )
+  const addJoinedClass = async (summary: RemoteClassSummary, role: string | null | undefined) => {
+    const result = await (window as any).api.workspaceAddOnlineClass(
+      summary.name,
+      summary.id,
+      summary.join_code,
+      isClassRole(role) ? role : null
+    )
+    if (result?.success) syncClient.requestSnapshot()
+    return result
+  }
+
+  const startInvite = useCallback(
+    async (token: string) => {
+      setOpen(true)
+      setInviteFlow({ token, preview: null, error: null })
+      if (activeAccountKind !== "sectl" || !sectlAuth.isAuthenticated()) {
+        setInviteFlow({
+          token,
+          preview: null,
+          error: "请先登录 SECTL 账号并切换到该账号，再打开邀请链接。",
+        })
+        return
+      }
+      try {
+        const preview = await classApi.previewInvite(remoteRequest, token)
+        setInviteFlow({ token, preview, error: null })
+      } catch (error: any) {
+        const text = String(error?.message || error)
+        setInviteFlow({
+          token,
+          preview: null,
+          error: text.includes("too many")
+            ? "尝试次数过多，请 10 分钟后再试"
+            : "邀请链接无效或已被删除",
+        })
+      }
+    },
+    [activeAccountKind, remoteRequest]
+  )
+
+  const acceptInvite = () => {
+    const flow = inviteFlow
+    if (!flow?.preview) return
+    void run("accept-invite", async () => {
+      const accepted = await classApi.acceptInvite(remoteRequest, flow.token)
+      const result = await addJoinedClass(accepted.class, accepted.role)
       if (result?.success) {
-        setJoinCode("")
-        syncClient.requestSnapshot()
+        setInviteFlow(null)
+        messageApi.success(
+          accepted.changed
+            ? `已以${ROLE_LABELS[accepted.role]}身份加入「${accepted.class.name}」`
+            : `你已是「${accepted.class.name}」的${ROLE_LABELS[accepted.role]}`
+        )
+      }
+      return result
+    })
+  }
+
+  // 深链接 secscore://invite/<token> 或其他窗口转来的邀请。
+  useEffect(() => {
+    if (!state) return
+    const pending = takePendingInvite()
+    if (pending) void startInvite(pending)
+    const handler = (event: Event) => {
+      const token = (event as CustomEvent<{ token?: string }>).detail?.token
+      if (token) {
+        takePendingInvite()
+        void startInvite(token)
+      }
+    }
+    window.addEventListener("ss:invite-link", handler)
+    return () => window.removeEventListener("ss:invite-link", handler)
+  }, [state, startInvite])
+
+  // 同步时服务器提示角色不足：刷新班级列表以获取最新角色。
+  useEffect(() => {
+    const handler = () => void refreshRemoteClasses().catch(() => void 0)
+    window.addEventListener("ss:class-role-stale", handler)
+    return () => window.removeEventListener("ss:class-role-stale", handler)
+  }, [refreshRemoteClasses])
+
+  const joinOnlineClass = () => {
+    const token = parseInviteToken(joinInput)
+    if (token) {
+      setJoinInput("")
+      void startInvite(token)
+      return
+    }
+    const code = parseJoinCode(joinInput)
+    if (!code) {
+      messageApi.warning("请输入邀请链接或 6 位班级 ID")
+      return
+    }
+    void run("join", async () => {
+      const joined: RemoteClassSummary = await remoteRequest("/v1/classes/join", {
+        method: "POST",
+        body: JSON.stringify({ join_code: code }),
+      })
+      const result = await addJoinedClass(joined, joined.role)
+      if (result?.success) {
+        setJoinInput("")
+        if (joined.role === "viewer") {
+          messageApi.info("已通过班级 ID 以只读身份加入；如需记分，请让管理员发送邀请链接或调整角色")
+        }
       }
       return result
     })
@@ -467,25 +633,64 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
     })
   }
 
-  const rotateClassCode = (item: { id: string; remote_id?: string | null }) => {
-    if (!item.remote_id) {
-      messageApi.info("本地班级发布后才能刷新班级 ID")
-      return
-    }
-    void run(`rotate:${item.id}`, async () => {
-      const result = await remoteRequest(`/v1/classes/${item.remote_id}/rotate-code`, { method: "POST" })
-      return (window as any).api.workspaceUpdateClassCode(item.id, result.join_code)
-    })
+  const deleteClass = (item: ClassRecord) => {
+    setDeleteConfirmText("")
+    setDeleteTarget(item)
   }
 
-  const deleteClass = (item: { id: string; remote_id?: string | null; name: string }) => {
-    if (!window.confirm(`确定删除班级“${item.name}”吗？删除后本地缓存将变为只读。`)) return
+  const confirmDeleteClass = () => {
+    const item = deleteTarget
+    if (!item || deleteConfirmText.trim() !== item.name) return
     void run(`delete:${item.id}`, async () => {
       if (item.remote_id) {
         await remoteRequest(`/v1/classes/${item.remote_id}`, { method: "DELETE" })
       }
-      return (window as any).api.workspaceMarkClassDeleted(item.id)
+      const result = await (window as any).api.workspaceMarkClassDeleted(item.id)
+      if (result?.success) {
+        setDeleteTarget(null)
+        if (item.remote_id) void refreshRemoteClasses().catch(() => void 0)
+      }
+      return result
     })
+  }
+
+  const restoreClass = (summary: RemoteClassSummary) => {
+    void run(`restore:${summary.id}`, async () => {
+      await classApi.restore(remoteRequest, summary.id)
+      const result = await refreshRemoteClasses()
+      messageApi.success(`已恢复「${summary.name}」`)
+      return result
+    })
+  }
+
+  const restorableClasses = useMemo(
+    () =>
+      Object.values(remoteSummaries).filter(
+        (item) =>
+          item.status === "deleted" &&
+          item.role === "owner" &&
+          (!item.deleted_at ||
+            dayjs().diff(dayjs(item.deleted_at), "day", true) < RESTORE_WINDOW_DAYS)
+      ),
+    [remoteSummaries]
+  )
+
+  const openMembers = (item: ClassRecord) => {
+    if (!item.remote_id) return
+    const summary = remoteSummaries[item.remote_id]
+    setMembersTarget({
+      id: item.id,
+      name: item.name,
+      remote_id: item.remote_id,
+      join_code: item.join_code,
+      role: item.role ?? summary?.role ?? null,
+      join_code_enabled: summary?.join_code_enabled,
+    })
+  }
+
+  const handleJoinCodeRotated = async (classId: string, joinCode: string) => {
+    const result = await (window as any).api.workspaceUpdateClassCode(classId, joinCode)
+    if (result?.success && result.data) applyState(result.data)
   }
 
   const leaveClass = (item: { id: string; remote_id?: string | null; name: string }) => {
@@ -498,6 +703,9 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
     })
   }
 
+  const currentRole = currentClass?.role ?? null
+  const invitePreview = inviteFlow?.preview ?? null
+
   return (
     <>
       {contextHolder}
@@ -508,9 +716,18 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
           setOpen(true)
           void refreshRemoteClasses().catch(() => void 0)
         }}
-        title="账号和班级"
+        title={
+          currentRole === "viewer"
+            ? "账号和班级（你是该班级的只读成员，不能修改数据）"
+            : "账号和班级"
+        }
       >
         {currentClass?.name || "我的班级"} · {currentAccount?.name || "本地账号"}
+        {currentRole === "viewer" ? (
+          <Tag color={ROLE_COLORS.viewer} style={{ marginInlineStart: 6, marginInlineEnd: 0 }}>
+            只读
+          </Tag>
+        ) : null}
       </Button>
       <Modal
         title="账号和班级"
@@ -518,7 +735,7 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
         onCancel={() => setOpen(false)}
         footer={null}
         destroyOnHidden
-        width={620}
+        width={680}
       >
         <Space direction="vertical" size={14} style={{ width: "100%" }}>
           <div>
@@ -605,47 +822,59 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
                           </Button>,
                         ]
                       : []),
-                    <Button
-                      key="rename"
-                      type="link"
-                      size="small"
-                      loading={loadingId === `rename:${item.id}`}
-                      onClick={() => renameClass(item)}
-                    >
-                      改名
-                    </Button>,
                     ...(item.remote_id
                       ? [
                           <Button
-                            key="rotate"
+                            key="members"
                             type="link"
                             size="small"
-                            loading={loadingId === `rotate:${item.id}`}
-                            onClick={() => rotateClassCode(item)}
+                            icon={<TeamOutlined />}
+                            onClick={() => openMembers(item)}
                           >
-                            刷新ID
+                            成员
                           </Button>,
                         ]
                       : []),
-                    <Button
-                      key="delete"
-                      type="link"
-                      danger
-                      size="small"
-                      loading={loadingId === `delete:${item.id}`}
-                      onClick={() => deleteClass(item)}
-                    >
-                      删除
-                    </Button>,
-                    <Button
-                      key="leave"
-                      type="link"
-                      size="small"
-                      loading={loadingId === `leave:${item.id}`}
-                      onClick={() => leaveClass(item)}
-                    >
-                      退出
-                    </Button>,
+                    ...(canAdminClass(item)
+                      ? [
+                          <Button
+                            key="rename"
+                            type="link"
+                            size="small"
+                            loading={loadingId === `rename:${item.id}`}
+                            onClick={() => renameClass(item)}
+                          >
+                            改名
+                          </Button>,
+                        ]
+                      : []),
+                    ...(canDeleteClass(item)
+                      ? [
+                          <Button
+                            key="delete"
+                            type="link"
+                            danger
+                            size="small"
+                            loading={loadingId === `delete:${item.id}`}
+                            onClick={() => deleteClass(item)}
+                          >
+                            删除
+                          </Button>,
+                        ]
+                      : []),
+                    ...(item.kind === "online" && item.role !== "owner"
+                      ? [
+                          <Button
+                            key="leave"
+                            type="link"
+                            size="small"
+                            loading={loadingId === `leave:${item.id}`}
+                            onClick={() => leaveClass(item)}
+                          >
+                            退出
+                          </Button>,
+                        ]
+                      : []),
                   ]}
                 >
                   <List.Item.Meta
@@ -655,13 +884,60 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
                         <Tag color={item.kind === "online" ? "blue" : "default"}>
                           {item.kind === "online" ? "在线" : "本地"}
                         </Tag>
+                        {item.role ? (
+                          <Tag color={ROLE_COLORS[item.role]} title={ROLE_DESCRIPTIONS[item.role]}>
+                            {ROLE_LABELS[item.role]}
+                          </Tag>
+                        ) : null}
                       </Space>
                     }
-                    description={item.join_code ? `班级 ID：${item.join_code}` : "尚未发布到云端"}
+                    description={
+                      item.kind === "online"
+                        ? item.role === "viewer"
+                          ? "只读成员：可以查看，不能修改班级数据"
+                          : "在线班级 · 点击「成员」管理成员与邀请"
+                        : "尚未发布到云端"
+                    }
                   />
                 </List.Item>
               )}
             />
+            {restorableClasses.length > 0 ? (
+              <div style={{ marginTop: 12 }}>
+                <Typography.Text type="secondary">
+                  最近删除（{RESTORE_WINDOW_DAYS} 天内可由创建者恢复）
+                </Typography.Text>
+                <List
+                  size="small"
+                  bordered
+                  style={{ marginTop: 6 }}
+                  dataSource={restorableClasses}
+                  renderItem={(summary) => (
+                    <List.Item
+                      actions={[
+                        <Button
+                          key="restore"
+                          size="small"
+                          loading={loadingId === `restore:${summary.id}`}
+                          onClick={() => restoreClass(summary)}
+                        >
+                          恢复
+                        </Button>,
+                      ]}
+                    >
+                      <List.Item.Meta
+                        title={summary.name}
+                        description={
+                          summary.deleted_at
+                            ? `删除于 ${dayjs(summary.deleted_at).format("YYYY-MM-DD HH:mm")}`
+                            : "已删除"
+                        }
+                      />
+                    </List.Item>
+                  )}
+                />
+              </div>
+            ) : null}
             <Space.Compact style={{ width: "100%", marginTop: 8 }}>
               <Input
                 placeholder="新建本地班级名称"
@@ -680,18 +956,108 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
             </Space.Compact>
             <Space.Compact style={{ width: "100%", marginTop: 8 }}>
               <Input
-                placeholder="输入6位班级 ID 加入在线班级"
-                maxLength={6}
-                value={joinCode}
-                onChange={(event) => setJoinCode(event.target.value.toUpperCase().replace(/[^A-Z]/g, ""))}
+                placeholder="粘贴邀请链接，或输入 6 位班级 ID（只读加入）"
+                value={joinInput}
+                onChange={(event) => setJoinInput(event.target.value)}
+                onPressEnter={joinOnlineClass}
               />
-              <Button disabled={joinCode.length !== 6} loading={loadingId === "join"} onClick={joinOnlineClass}>
+              <Button
+                disabled={!joinInput.trim()}
+                loading={loadingId === "join"}
+                onClick={joinOnlineClass}
+              >
                 加入
               </Button>
             </Space.Compact>
           </div>
         </Space>
       </Modal>
+      <Modal
+        title="删除班级"
+        open={Boolean(deleteTarget)}
+        onCancel={() => setDeleteTarget(null)}
+        okText="删除"
+        okButtonProps={{
+          danger: true,
+          disabled: !deleteTarget || deleteConfirmText.trim() !== deleteTarget.name,
+          loading: Boolean(deleteTarget) && loadingId === `delete:${deleteTarget?.id}`,
+        }}
+        onOk={confirmDeleteClass}
+        destroyOnHidden
+      >
+        {deleteTarget ? (
+          <Space direction="vertical" style={{ width: "100%" }}>
+            <Alert
+              type="warning"
+              showIcon
+              message={
+                deleteTarget.remote_id
+                  ? `删除后所有成员都将无法访问「${deleteTarget.name}」。${RESTORE_WINDOW_DAYS} 天内你可以在班级列表的「最近删除」中恢复。`
+                  : `删除本地班级「${deleteTarget.name}」后，本地缓存将变为只读。`
+              }
+            />
+            <span>
+              请输入班级名称 <Typography.Text code>{deleteTarget.name}</Typography.Text> 确认删除：
+            </span>
+            <Input
+              value={deleteConfirmText}
+              onChange={(event) => setDeleteConfirmText(event.target.value)}
+              onPressEnter={confirmDeleteClass}
+              autoFocus
+            />
+          </Space>
+        ) : null}
+      </Modal>
+      <Modal
+        title="加入班级"
+        open={Boolean(inviteFlow)}
+        onCancel={() => setInviteFlow(null)}
+        okText="接受邀请"
+        okButtonProps={{
+          disabled: !invitePreview || invitePreview.status !== "active",
+          loading: loadingId === "accept-invite",
+        }}
+        onOk={acceptInvite}
+        destroyOnHidden
+      >
+        {inviteFlow?.error ? (
+          <Alert type="error" showIcon message={inviteFlow.error} />
+        ) : invitePreview ? (
+          <Space direction="vertical" style={{ width: "100%" }}>
+            <div>
+              {invitePreview.inviter_name || "班级管理员"} 邀请你以
+              <Tag color={ROLE_COLORS[invitePreview.role]} style={{ marginInline: 4 }}>
+                {ROLE_LABELS[invitePreview.role]}
+              </Tag>
+              身份加入「{invitePreview.class_name}」
+            </div>
+            <Typography.Text type="secondary">{ROLE_DESCRIPTIONS[invitePreview.role]}</Typography.Text>
+            <Typography.Text type="secondary">
+              链接 {dayjs(invitePreview.expires_at).format("YYYY-MM-DD HH:mm")} 过期
+            </Typography.Text>
+            {invitePreview.my_role ? (
+              <Alert
+                type="info"
+                showIcon
+                message={`你已是该班级的${ROLE_LABELS[invitePreview.my_role]}；接受邀请只会提升角色，不会降低。`}
+              />
+            ) : null}
+            {invitePreview.status !== "active" ? (
+              <Alert type="warning" showIcon message={`该邀请${INVITE_STATUS_LABELS[invitePreview.status]}`} />
+            ) : null}
+          </Space>
+        ) : (
+          <span>正在读取邀请信息…</span>
+        )}
+      </Modal>
+      <ClassMembersDrawer
+        open={Boolean(membersTarget)}
+        target={membersTarget}
+        onClose={() => setMembersTarget(null)}
+        request={remoteRequest}
+        onChanged={() => void refreshRemoteClasses().catch(() => void 0)}
+        onJoinCodeRotated={handleJoinCodeRotated}
+      />
       <OAuthLogin
         visible={oauthOpen}
         onClose={() => setOAuthOpen(false)}
