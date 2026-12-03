@@ -522,7 +522,8 @@ const reportProfileOnce = () => {
   if (sessionStorage.getItem(PROFILE_REPORTED_KEY)) return
   void getUserName()
     .then(async (name) => {
-      if (!name) return
+      // getUserName 在没有昵称时回退到邮箱，邮箱不能当昵称上报。
+      if (!name || name.includes("@")) return
       await reportProfile(name)
       sessionStorage.setItem(PROFILE_REPORTED_KEY, "1")
     })

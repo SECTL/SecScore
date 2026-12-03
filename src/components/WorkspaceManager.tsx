@@ -393,8 +393,11 @@ export function WorkspaceManager({ compact = false }: WorkspaceManagerProps): Re
       if (!result?.success) throw new Error(result?.message || "缓存班级失败")
       if (result.data) applyState(result.data)
       // 上报昵称，供其他成员在成员列表中识别（每个账号每次启动一次，只含昵称不含邮箱）。
+      // 账号没有 SECTL 昵称时本地名称会回退成邮箱或用户 ID，这些不能当昵称上报。
       const displayName = currentAccountName?.trim()
-      if (displayName && !reportedProfilesRef.current.has(activeUserId)) {
+      const isRealNickname =
+        Boolean(displayName) && !displayName!.includes("@") && displayName !== activeUserId
+      if (displayName && isRealNickname && !reportedProfilesRef.current.has(activeUserId)) {
         reportedProfilesRef.current.add(activeUserId)
         void classApi.reportProfile(remoteRequest, displayName).catch((error) => {
           reportedProfilesRef.current.delete(activeUserId)
