@@ -21,16 +21,16 @@ use sea_orm::{
     TransactionTrait,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
 
 use crate::db::entities::{reasons, reward_settings, score_events, students};
+use crate::services::data_events::emit_data_updated;
 use crate::services::permission::PermissionLevel;
 use crate::state::AppState;
 
@@ -782,13 +782,7 @@ async fn lan_create_event(
         realtime_dual_write_sync_if_legacy(&state.app_state).await?;
         {
             let state_guard = state.app_state.read();
-            let _ = state_guard.app_handle.emit(
-                "ss:data-updated",
-                json!({
-                    "category": "events",
-                    "source": "lan"
-                }),
-            );
+            emit_data_updated(&state_guard.app_handle, "events", "lan");
         }
         Ok::<i32, String>(inserted.id)
     }
@@ -856,13 +850,7 @@ async fn lan_delete_event(
         realtime_dual_write_sync_if_legacy(&state.app_state).await?;
         {
             let state_guard = state.app_state.read();
-            let _ = state_guard.app_handle.emit(
-                "ss:data-updated",
-                json!({
-                    "category": "events",
-                    "source": "lan"
-                }),
-            );
+            emit_data_updated(&state_guard.app_handle, "events", "lan");
         }
         Ok::<(), String>(())
     }

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod auto_score;
 pub mod data;
+pub mod data_events;
 pub mod logger;
 pub mod permission;
 pub mod plugin;

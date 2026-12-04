@@ -25,12 +25,13 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{Emitter, State};
+use tauri::State;
 use tokio::sync::{oneshot, Mutex};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::db::entities::{score_events, students};
+use crate::services::data_events::emit_data_updated;
 use crate::services::permission::PermissionLevel;
 use crate::state::AppState;
 
@@ -543,13 +544,7 @@ pub(crate) async fn mcp_add_score(
     realtime_dual_write_sync_if_legacy(app_state).await?;
     {
         let state_guard = app_state.read();
-        let _ = state_guard.app_handle.emit(
-            "ss:data-updated",
-            json!({
-                "category": "all",
-                "source": "mcp"
-            }),
-        );
+        emit_data_updated(&state_guard.app_handle, "all", "mcp");
     }
 
     mcp_log_info(
@@ -639,10 +634,7 @@ async fn mcp_undo_score(
     realtime_dual_write_sync_if_legacy(app_state).await?;
     {
         let state_guard = app_state.read();
-        let _ = state_guard.app_handle.emit(
-            "ss:data-updated",
-            json!({ "category": "all", "source": "mcp" }),
-        );
+        emit_data_updated(&state_guard.app_handle, "all", "mcp");
     }
     mcp_log_info(
         app_state,

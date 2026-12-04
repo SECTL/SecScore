@@ -14,11 +14,12 @@ use sea_orm::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
 use crate::db::entities::{score_events, students};
+use crate::services::data_events::emit_data_updated;
 use crate::services::settings::{SettingsKey, SettingsValue};
 use crate::state::AppState;
 
@@ -246,10 +247,7 @@ async fn write_quick_student_ids(
 
 fn emit_quick_students_updated(app_state: &Arc<RwLock<AppState>>) {
     let state_guard = app_state.read();
-    let _ = state_guard.app_handle.emit(
-        "ss:data-updated",
-        json!({ "category": "quick-students", "source": "rest_api" }),
-    );
+    emit_data_updated(&state_guard.app_handle, "quick-students", "rest_api");
 }
 
 async fn list_quick_students(
@@ -542,10 +540,7 @@ async fn create_score(
     }
     {
         let state_guard = state.app_state.read();
-        let _ = state_guard.app_handle.emit(
-            "ss:data-updated",
-            json!({ "category": "events", "source": "rest_api" }),
-        );
+        emit_data_updated(&state_guard.app_handle, "events", "rest_api");
     }
     response(
         StatusCode::CREATED,
