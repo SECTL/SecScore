@@ -302,6 +302,9 @@ export const Home: React.FC<HomeProps> = ({
 }) => {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  // 只读（view）时底栏不提供写操作入口：撤销、奖励兑换、多选整组隐藏，
+  // 只留锁定/解锁按钮。
+  const isReadOnly = permission === "view"
   const isWebClient = Boolean((window as any).__SECSCORE_WEB__)
   const breakpoint = useResponsive()
   const isMobile = breakpoint === "xs" || breakpoint === "sm"
@@ -5331,38 +5334,43 @@ export const Home: React.FC<HomeProps> = ({
         小组显示信息
       </div>
       {renderGroupStatPicker()}
-      <Button
-        icon={<UndoOutlined />}
-        onClick={() => {
-          setImmersiveMenuOpen(false)
-          handleUndoLastEvent()
-        }}
-        loading={undoLoading}
-        disabled={!canEdit || !latestEvent || rewardMode}
-        title={
-          latestEvent
-            ? t("home.undoLastHint", {
-                name: latestEvent.student_name,
-                delta: latestEvent.delta > 0 ? `+${latestEvent.delta}` : latestEvent.delta,
-              })
-            : t("home.undoUnavailable")
-        }
-        style={immersiveActionButtonStyle}
-      >
-        {t("home.undoLastAction")}
-      </Button>
-      <Button
-        type={rewardMode ? "default" : "primary"}
-        onClick={() => {
-          setImmersiveMenuOpen(false)
-          handleToggleRewardMode()
-        }}
-        disabled={!canEdit}
-        style={immersiveActionButtonStyle}
-      >
-        {rewardMode ? t("rewardExchange.exitMode") : t("rewardExchange.enterMode")}
-      </Button>
-      {!rewardMode &&
+      {!isReadOnly && (
+        <Button
+          icon={<UndoOutlined />}
+          onClick={() => {
+            setImmersiveMenuOpen(false)
+            handleUndoLastEvent()
+          }}
+          loading={undoLoading}
+          disabled={!canEdit || !latestEvent || rewardMode}
+          title={
+            latestEvent
+              ? t("home.undoLastHint", {
+                  name: latestEvent.student_name,
+                  delta: latestEvent.delta > 0 ? `+${latestEvent.delta}` : latestEvent.delta,
+                })
+              : t("home.undoUnavailable")
+          }
+          style={immersiveActionButtonStyle}
+        >
+          {t("home.undoLastAction")}
+        </Button>
+      )}
+      {!isReadOnly && (
+        <Button
+          type={rewardMode ? "default" : "primary"}
+          onClick={() => {
+            setImmersiveMenuOpen(false)
+            handleToggleRewardMode()
+          }}
+          disabled={!canEdit}
+          style={immersiveActionButtonStyle}
+        >
+          {rewardMode ? t("rewardExchange.exitMode") : t("rewardExchange.enterMode")}
+        </Button>
+      )}
+      {!isReadOnly &&
+        !rewardMode &&
         (!batchMode ? (
           <Button
             onClick={() => {
@@ -5614,36 +5622,41 @@ export const Home: React.FC<HomeProps> = ({
                 ]}
               />
               {renderHomeStatPicker("header")}
-              <Button
-                icon={<UndoOutlined />}
-                onClick={handleUndoLastEvent}
-                loading={undoLoading}
-                disabled={!canEdit || !latestEvent || rewardMode}
-                title={
-                  latestEvent
-                    ? t("home.undoLastHint", {
-                        name: latestEvent.student_name,
-                        delta: latestEvent.delta > 0 ? `+${latestEvent.delta}` : latestEvent.delta,
-                      })
-                    : t("home.undoUnavailable")
-                }
-                style={{
-                  flexShrink: isMobile ? 1 : 0,
-                }}
-              >
-                {t("home.undoLastAction")}
-              </Button>
-              <Button
-                type={rewardMode ? "default" : "primary"}
-                onClick={handleToggleRewardMode}
-                disabled={!canEdit}
-                style={{
-                  flexShrink: isMobile ? 1 : 0,
-                }}
-              >
-                {rewardMode ? t("rewardExchange.exitMode") : t("rewardExchange.enterMode")}
-              </Button>
-              {batchToolbar}
+              {!isReadOnly && (
+                <>
+                  <Button
+                    icon={<UndoOutlined />}
+                    onClick={handleUndoLastEvent}
+                    loading={undoLoading}
+                    disabled={!canEdit || !latestEvent || rewardMode}
+                    title={
+                      latestEvent
+                        ? t("home.undoLastHint", {
+                            name: latestEvent.student_name,
+                            delta:
+                              latestEvent.delta > 0 ? `+${latestEvent.delta}` : latestEvent.delta,
+                          })
+                        : t("home.undoUnavailable")
+                    }
+                    style={{
+                      flexShrink: isMobile ? 1 : 0,
+                    }}
+                  >
+                    {t("home.undoLastAction")}
+                  </Button>
+                  <Button
+                    type={rewardMode ? "default" : "primary"}
+                    onClick={handleToggleRewardMode}
+                    disabled={!canEdit}
+                    style={{
+                      flexShrink: isMobile ? 1 : 0,
+                    }}
+                  >
+                    {rewardMode ? t("rewardExchange.exitMode") : t("rewardExchange.enterMode")}
+                  </Button>
+                  {batchToolbar}
+                </>
+              )}
               {lockControl()}
             </Space>
           </>
@@ -5985,32 +5998,37 @@ export const Home: React.FC<HomeProps> = ({
                   }}
                 />
               </Popover>
-              <Button
-                icon={<UndoOutlined />}
-                onClick={handleUndoLastEvent}
-                loading={undoLoading}
-                disabled={!canEdit || !latestEvent || rewardMode}
-                title={
-                  latestEvent
-                    ? t("home.undoLastHint", {
-                        name: latestEvent.student_name,
-                        delta: latestEvent.delta > 0 ? `+${latestEvent.delta}` : latestEvent.delta,
-                      })
-                    : t("home.undoUnavailable")
-                }
-                style={{ borderRadius: "999px", flexShrink: 0 }}
-              >
-                {t("home.undoLastAction")}
-              </Button>
-              <Button
-                type={rewardMode ? "default" : "primary"}
-                onClick={handleToggleRewardMode}
-                disabled={!canEdit}
-                style={{ borderRadius: "999px", flexShrink: 0 }}
-              >
-                {rewardMode ? t("rewardExchange.exitMode") : t("rewardExchange.enterMode")}
-              </Button>
-              <div style={{ flexShrink: 0 }}>{batchToolbar}</div>
+              {!isReadOnly && (
+                <>
+                  <Button
+                    icon={<UndoOutlined />}
+                    onClick={handleUndoLastEvent}
+                    loading={undoLoading}
+                    disabled={!canEdit || !latestEvent || rewardMode}
+                    title={
+                      latestEvent
+                        ? t("home.undoLastHint", {
+                            name: latestEvent.student_name,
+                            delta:
+                              latestEvent.delta > 0 ? `+${latestEvent.delta}` : latestEvent.delta,
+                          })
+                        : t("home.undoUnavailable")
+                    }
+                    style={{ borderRadius: "999px", flexShrink: 0 }}
+                  >
+                    {t("home.undoLastAction")}
+                  </Button>
+                  <Button
+                    type={rewardMode ? "default" : "primary"}
+                    onClick={handleToggleRewardMode}
+                    disabled={!canEdit}
+                    style={{ borderRadius: "999px", flexShrink: 0 }}
+                  >
+                    {rewardMode ? t("rewardExchange.exitMode") : t("rewardExchange.enterMode")}
+                  </Button>
+                  <div style={{ flexShrink: 0 }}>{batchToolbar}</div>
+                </>
+              )}
               <div style={{ flexShrink: 0 }}>{lockControl()}</div>
             </>
           )}
