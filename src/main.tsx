@@ -91,6 +91,67 @@ const safeWriteLog = (payload: {
   }
 }
 
+// 控制台日志会逐条经 IPC 落到 Rust 日志文件，必须限流：批量写分时整批学生
+// 数据会被反复打印，不加限制就会把 IPC 通道和单连接 SQLite 一起挤爆，
+// 界面反而更卡，日志本身也会写入失败。
+const LOG_MESSAGE_MAX_CHARS = 400
+const LOG_META_MAX_CHARS = 1500
+const LOG_DEDUP_WINDOW_MS = 1000
+const LOG_DEDUP_CACHE_LIMIT = 200
+
+const truncateLogText = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max)}…(共 ${text.length} 字)` : text
+
+const normalizeLogMeta = (args: any[]) => {
+  if (args.length === 0) return undefined
+  const meta = args.length === 1 ? args[0] : args
+  try {
+    const text = JSON.stringify(meta, (_key, value) =>
+      typeof value === "bigint" ? value.toString() : value
+    )
+    if (!text) return undefined
+    if (text.length <= LOG_META_MAX_CHARS) return meta
+    return { truncated: true, chars: text.length, preview: text.slice(0, LOG_META_MAX_CHARS) }
+  } catch {
+    return { unserializable: true }
+  }
+}
+
+const recentLogKeys = new Map<string, { at: number; suppressed: number }>()
+
+/** 同一级别、同一条消息在窗口内只写一次；返回被压掉的重复次数，null 表示这次跳过。 */
+const claimLogSlot = (level: string, message: string): number | null => {
+  const key = `${level}\u0000${message}`
+  const now = Date.now()
+  const prev = recentLogKeys.get(key)
+  if (prev && now - prev.at < LOG_DEDUP_WINDOW_MS) {
+    prev.suppressed += 1
+    return null
+  }
+  const suppressed = prev?.suppressed ?? 0
+  recentLogKeys.set(key, { at: now, suppressed: 0 })
+  if (recentLogKeys.size > LOG_DEDUP_CACHE_LIMIT) {
+    for (const [cachedKey, entry] of recentLogKeys) {
+      if (now - entry.at >= LOG_DEDUP_WINDOW_MS) recentLogKeys.delete(cachedKey)
+    }
+  }
+  return suppressed
+}
+
+const writeConsoleLog = (level: "debug" | "info" | "warn" | "error", args: any[]) => {
+  const first = args[0]
+  const message = truncateLogText(
+    first instanceof Error ? first.message : String(first ?? ""),
+    LOG_MESSAGE_MAX_CHARS
+  )
+  const suppressed = claimLogSlot(level, message)
+  if (suppressed === null) return
+  let meta = normalizeLogMeta(args.slice(1))
+  if (first instanceof Error) meta = { stack: first.stack, args: meta }
+  if (suppressed > 0) meta = { repeatSuppressed: suppressed, meta }
+  safeWriteLog({ level, message, meta })
+}
+
 const patchConsole = () => {
   const c = window.console as any
   const original = {
@@ -111,45 +172,31 @@ const patchConsole = () => {
   }
 
   set("log", (...args: any[]) => {
-    safeWriteLog({ level: "info", message: String(args[0] ?? ""), meta: args.slice(1) })
+    writeConsoleLog("info", args)
     original.log?.(...args)
   })
   set("info", (...args: any[]) => {
-    safeWriteLog({ level: "info", message: String(args[0] ?? ""), meta: args.slice(1) })
+    writeConsoleLog("info", args)
     original.info?.(...args)
   })
   set("warn", (...args: any[]) => {
-    safeWriteLog({ level: "warn", message: String(args[0] ?? ""), meta: args.slice(1) })
+    writeConsoleLog("warn", args)
     original.warn?.(...args)
   })
   set("debug", (...args: any[]) => {
-    safeWriteLog({ level: "debug", message: String(args[0] ?? ""), meta: args.slice(1) })
+    writeConsoleLog("debug", args)
     original.debug?.(...args)
   })
   set("error", (...args: any[]) => {
-    const first = args[0]
-    if (first instanceof Error) {
-      safeWriteLog({
-        level: "error",
-        message: first.message,
-        meta: { stack: first.stack, args: args.slice(1) },
-      })
-      original.error?.(...args)
-      return
-    }
-    safeWriteLog({ level: "error", message: String(first ?? ""), meta: args.slice(1) })
+    writeConsoleLog("error", args)
     original.error?.(...args)
   })
   set("trace", (...args: any[]) => {
-    safeWriteLog({
-      level: "debug",
-      message: "console.trace",
-      meta: { args, stack: new Error("console.trace").stack },
-    })
+    writeConsoleLog("debug", ["console.trace", ...args.slice(1)])
     original.trace?.(...args)
   })
   set("table", (...args: any[]) => {
-    safeWriteLog({ level: "info", message: "console.table", meta: args })
+    writeConsoleLog("info", ["console.table", ...args.slice(1)])
     original.table?.(...args)
   })
 }

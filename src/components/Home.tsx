@@ -498,6 +498,8 @@ export const Home: React.FC<HomeProps> = ({
   const longPressTouchOriginRef = useRef<{ x: number; y: number } | null>(null)
   const suppressClickRef = useRef(false)
   const fetchRequestIdRef = useRef(0)
+  const REFRESH_COALESCE_MS = 300
+  const refreshTimerRef = useRef<number | null>(null)
   const operationMorphAnimationRef = useRef<Animation | null>(null)
   const operationMaskAnimationRef = useRef<Animation | null>(null)
   const operationElementAnimationsRef = useRef<Animation[]>([])
@@ -642,62 +644,70 @@ export const Home: React.FC<HomeProps> = ({
     const requestId = ++fetchRequestIdRef.current
     logHome("fetchData:start", { requestId, silent })
     if (!silent) setLoading(true)
-    const [stuRes, reaRes, rewRes, groupScoreRes, quickStudentsRes] = await Promise.all([
-      (window as any).api.queryStudents({}),
-      (window as any).api.queryReasons(),
-      (window as any).api.rewardSettingQuery(),
-      (window as any).api.queryGroupScores?.(),
-      (window as any).api.getSetting("quick_score_student_ids"),
-    ])
-    if (requestId !== fetchRequestIdRef.current) return
+    try {
+      const [stuRes, reaRes, rewRes, groupScoreRes, quickStudentsRes] = await Promise.all([
+        (window as any).api.queryStudents({}),
+        (window as any).api.queryReasons(),
+        (window as any).api.rewardSettingQuery(),
+        (window as any).api.queryGroupScores?.(),
+        (window as any).api.getSetting("quick_score_student_ids"),
+      ])
+      if (requestId !== fetchRequestIdRef.current) return
 
-    logHome("fetchData:response", {
-      requestId,
-      silent,
-      studentsSuccess: Boolean(stuRes?.success),
-      studentsCount: Array.isArray(stuRes?.data) ? stuRes.data.length : 0,
-      reasonsSuccess: Boolean(reaRes?.success),
-      reasonsCount: Array.isArray(reaRes?.data) ? reaRes.data.length : 0,
-    })
-
-    if (stuRes.success) {
-      const enrichedStudents = (stuRes.data as student[]).map((s) => ({
-        ...s,
-        avatarUrl: getAvatarFromExtraJson(s.extra_json),
-        pinyinName: pinyin(s.name, { toneType: "none" }).toLowerCase(),
-        pinyinInitials: pinyin(s.name, { pattern: "first", toneType: "none" }).toLowerCase(),
-        pinyinFirst: getFirstLetter(s.name),
-        groupScoreExcluded: isGroupScoreExcluded(s.extra_json),
-      }))
-      logHome("fetchData:students-received", {
+      logHome("fetchData:response", {
         requestId,
         silent,
-        students: enrichedStudents.map((student) => ({
-          id: student.id,
-          name: student.name,
-          score: student.score,
-          rewardPoints: student.reward_points,
-        })),
+        studentsSuccess: Boolean(stuRes?.success),
+        studentsCount: Array.isArray(stuRes?.data) ? stuRes.data.length : 0,
+        reasonsSuccess: Boolean(reaRes?.success),
+        reasonsCount: Array.isArray(reaRes?.data) ? reaRes.data.length : 0,
       })
-      setStudents(enrichedStudents)
-    }
-    if (reaRes.success) setReasons(reaRes.data)
-    if (rewRes.success) setRewards(rewRes.data)
-    if (groupScoreRes?.success) {
-      setGroupScores(
-        Object.fromEntries(
-          (groupScoreRes.data || []).map((row: any) => [row.group_name, row.score])
+
+      if (stuRes.success) {
+        const enrichedStudents = (stuRes.data as student[]).map((s) => ({
+          ...s,
+          avatarUrl: getAvatarFromExtraJson(s.extra_json),
+          pinyinName: pinyin(s.name, { toneType: "none" }).toLowerCase(),
+          pinyinInitials: pinyin(s.name, { pattern: "first", toneType: "none" }).toLowerCase(),
+          pinyinFirst: getFirstLetter(s.name),
+          groupScoreExcluded: isGroupScoreExcluded(s.extra_json),
+        }))
+        logHome("fetchData:students-received", {
+          requestId,
+          silent,
+          students: enrichedStudents.map((student) => ({
+            id: student.id,
+            name: student.name,
+            score: student.score,
+            rewardPoints: student.reward_points,
+          })),
+        })
+        setStudents(enrichedStudents)
+      }
+      if (reaRes.success) setReasons(reaRes.data)
+      if (rewRes.success) setRewards(rewRes.data)
+      if (groupScoreRes?.success) {
+        setGroupScores(
+          Object.fromEntries(
+            (groupScoreRes.data || []).map((row: any) => [row.group_name, row.score])
+          )
         )
-      )
-    }
-    if (quickStudentsRes?.success && Array.isArray(quickStudentsRes.data)) {
-      setQuickStudentIds(
-        quickStudentsRes.data.filter(
-          (id: unknown): id is number => typeof id === "number" && Number.isInteger(id) && id > 0
+      }
+      if (quickStudentsRes?.success && Array.isArray(quickStudentsRes.data)) {
+        setQuickStudentIds(
+          quickStudentsRes.data.filter(
+            (id: unknown): id is number => typeof id === "number" && Number.isInteger(id) && id > 0
+          )
         )
-      )
+      }
+    } catch (error) {
+      logHome("fetchData:error", { requestId, silent, error: String(error) })
+    } finally {
+      // 只有仍是最新一次请求时才解除 loading：旧请求回来不能清掉新请求的加载态，
+      // 而请求失败时也必须复位，否则主界面会永远停在转圈。
+      if (!silent && requestId === fetchRequestIdRef.current) setLoading(false)
     }
-    if (!silent) setLoading(false)
+
   }, [])
 
   const openGroupScoreEditor = (groupName: string) => {
@@ -737,17 +747,21 @@ export const Home: React.FC<HomeProps> = ({
 
   const fetchLatestEvent = useCallback(async () => {
     if (!(window as any).api) return
-    const res = await (window as any).api.queryEvents({ limit: 1 })
-    if (res.success) {
-      const latest =
-        Array.isArray(res.data) && res.data.length > 0 ? (res.data[0] as scoreEvent) : null
-      setLatestEvent(latest)
-      logHome("fetchLatestEvent:response", {
-        hasLatest: Boolean(latest),
-        latestStudent: latest?.student_name,
-        latestDelta: latest?.delta,
-        latestUuid: latest?.uuid,
-      })
+    try {
+      const res = await (window as any).api.queryEvents({ limit: 1 })
+      if (res.success) {
+        const latest =
+          Array.isArray(res.data) && res.data.length > 0 ? (res.data[0] as scoreEvent) : null
+        setLatestEvent(latest)
+        logHome("fetchLatestEvent:response", {
+          hasLatest: Boolean(latest),
+          latestStudent: latest?.student_name,
+          latestDelta: latest?.delta,
+          latestUuid: latest?.uuid,
+        })
+      }
+    } catch (error) {
+      logHome("fetchLatestEvent:error", { error: String(error) })
     }
   }, [])
 
@@ -852,6 +866,17 @@ export const Home: React.FC<HomeProps> = ({
   }, [homePeriodMode, homePeriodRange])
 
   useEffect(() => {
+    // 一次批量写分会连着发多个 ss:data-updated，合并成一轮刷新，
+    // 避免每个事件都打满 7 次查询（SQLite 只有 1 个连接）。
+    const scheduleRefresh = () => {
+      if (refreshTimerRef.current !== null) return
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null
+        void fetchData(true)
+        void fetchLatestEvent()
+        void fetchPeriodStats()
+      }, REFRESH_COALESCE_MS)
+    }
     fetchData()
     fetchLatestEvent()
     fetchPeriodStats()
@@ -865,13 +890,17 @@ export const Home: React.FC<HomeProps> = ({
         category === "quick-students" ||
         category === "all"
       ) {
-        fetchData(true)
-        fetchLatestEvent()
-        fetchPeriodStats()
+        scheduleRefresh()
       }
     }
     window.addEventListener("ss:data-updated", onDataUpdated as any)
-    return () => window.removeEventListener("ss:data-updated", onDataUpdated as any)
+    return () => {
+      window.removeEventListener("ss:data-updated", onDataUpdated as any)
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
+    }
   }, [fetchData, fetchLatestEvent, fetchPeriodStats])
 
   useEffect(() => {
