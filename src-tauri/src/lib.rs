@@ -8,6 +8,7 @@ pub mod utils;
 use crate::db::connection::DatabaseType;
 use crate::db::migration::run_migration;
 use crate::services::settings::{SettingsKey, SettingsValue};
+use crate::services::updater::{SafeUpdater, UpdaterService};
 use crate::services::WorkspaceService;
 use crate::{commands::*, state::AppState};
 use parking_lot::RwLock;
@@ -201,9 +202,25 @@ pub fn run() {
             request_elevation,
             app_quit,
             app_restart,
+            updater_get_state,
+            updater_check,
+            updater_set_config,
+            updater_install_now,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { code, .. } = &event {
+                // 退出 / 重启时安装已就绪的更新：重启的情况由安装器装完后拉起新版本，
+                // 这里直接结束进程，避免与 Tauri 自己的重启抢着启动。
+                let restarting = *code == Some(tauri::RESTART_EXIT_CODE);
+                if let Some(updater) = app.try_state::<SafeUpdater>() {
+                    if updater.install_on_exit(restarting) {
+                        std::process::exit(0);
+                    }
+                }
+            }
+        });
 }
 
 pub fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
@@ -213,6 +230,8 @@ pub fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(window) = app.get_webview_window("main") {
         window.set_decorations(false)?;
     }
+
+    setup_updater(app)?;
 
     setup_database(app)?;
 
@@ -225,6 +244,29 @@ pub fn setup_app(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     setup_lan_http_server(app)?;
 
     setup_rest_api_server(app)?;
+
+    Ok(())
+}
+
+/// 初始化自动更新。上次会话下载好、还没装上的更新（例如直接关机）在这里交给安装器，
+/// 随即退出进程，安装完成后由安装器重新拉起应用；此时尚未打开数据库。
+fn setup_updater(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let updater = UpdaterService::new(app.handle())?;
+    app.manage(updater.clone());
+
+    #[cfg(desktop)]
+    {
+        if updater.install_on_startup() {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.hide();
+            }
+            std::process::exit(0);
+        }
+        // 开发构建不做后台自动检查，避免干扰调试；手动检查仍可用。
+        if !cfg!(debug_assertions) {
+            updater.spawn_background_loop();
+        }
+    }
 
     Ok(())
 }
@@ -348,6 +390,10 @@ fn setup_database(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let layout = crate::services::storage::resolve_storage_layout(&handle)
         .map_err(|e| format!("Failed to resolve storage layout: {}", e))?;
     layout.ensure_data_dir()?;
+    crate::services::storage::backup_data_on_version_change(
+        &layout,
+        &app.package_info().version.to_string(),
+    );
     let legacy_path = layout.legacy_db_path();
     let workspace_root = layout.workspace_root().to_path_buf();
     let legacy_path_for_log = legacy_path.clone();

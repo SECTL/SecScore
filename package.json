@@ -20,7 +20,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:web": "vite build -c vite.web.config.ts && mv dist-web/web.html dist-web/index.html"
+    "build:web": "vite build -c vite.web.config.ts && mv dist-web/web.html dist-web/index.html",
+    "release": "node scripts/release/release.mjs",
+    "release:notes": "node scripts/release/notes.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.1.0",

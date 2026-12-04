@@ -438,6 +438,46 @@
       "toggleDevTools": "切换开发者工具",
       "license": "SecScore遵循GPL3.0协议",
       "copyRightText": "CopyRight © 2025-{{year}} SECTL"
+    },
+    "update": {
+      "title": "软件更新",
+      "description": "在后台下载并校验新版本，退出应用时自动安装，不会在使用中打断。也可以随时手动重启更新。",
+      "unsupported": "当前平台暂不支持应用内更新，检测到新版本后请前往下载页手动安装。",
+      "status": "状态",
+      "currentVersion": "当前版本 v{{version}}",
+      "lastChecked": "上次检查 {{time}}",
+      "progress": "下载进度",
+      "statusText": {
+        "idle": "尚未检查",
+        "checking": "正在检查…",
+        "up_to_date": "已是最新版本",
+        "available": "发现新版本 v{{version}}",
+        "downloading": "正在下载 v{{version}}",
+        "ready": "v{{version}} 已就绪",
+        "error": "检查更新失败"
+      },
+      "mandatory": "当前版本已停止支持，请尽快重启完成更新。",
+      "notes": "更新内容",
+      "channel": "更新渠道",
+      "channels": {
+        "stable": "正式版",
+        "beta": "测试版（Beta）"
+      },
+      "source": "下载源",
+      "sources": {
+        "auto": "自动选择",
+        "mirror": "SECTL 镜像",
+        "ghproxy": "GitHub 代理",
+        "github": "GitHub 直连"
+      },
+      "autoUpdate": "自动更新",
+      "autoUpdateHint": "关闭后只提示新版本，不自动下载和安装",
+      "checkNow": "检查更新",
+      "restartNow": "立即重启更新",
+      "openDownload": "前往下载",
+      "installConfirmTitle": "立即重启并更新？",
+      "installConfirmContent": "SecScore 将关闭并安装新版本，安装完成后自动重新打开。未保存的操作请先完成。",
+      "installFailed": "无法启动安装程序"
     }
   },
   "sidebar": {
@@ -460,7 +500,9 @@
     "getDbStatusFailed": "获取数据库状态失败",
     "notRemoteMode": "当前不是远程数据库模式，请重启应用后重试",
     "dbNotConnected": "数据库未连接",
-    "plugins": "插件管理"
+    "plugins": "插件管理",
+    "updateReady": "新版本 v{{version}} 已就绪",
+    "updateReadyHint": "退出时自动安装 v{{version}}，也可在设置中立即重启更新"
   },
   "auth": {
     "unlock": "权限解锁",

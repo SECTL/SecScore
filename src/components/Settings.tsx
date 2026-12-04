@@ -27,6 +27,7 @@ import { useTranslation } from "react-i18next"
 import { pinyin } from "pinyin-pro"
 import { changeLanguage, getCurrentLanguage, languageOptions, AppLanguage } from "../i18n"
 import { useResponsive } from "../hooks/useResponsive"
+import { UpdateSettings } from "./UpdateSettings"
 import {
   buildSystemFontFamily,
   buildSystemFontValue,
@@ -2422,6 +2423,8 @@ export const Settings: React.FC<{
               />
             </>
           )}
+          <Divider />
+          <UpdateSettings canAdmin={canAdmin} />
           <Divider />
           <div style={{ fontSize: "16px", fontWeight: 600, marginBottom: "8px" }}>局域网访问</div>
           <div

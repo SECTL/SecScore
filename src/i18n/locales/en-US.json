@@ -438,6 +438,46 @@
       "toggleDevTools": "Toggle Developer Tools",
       "license": "SecScore is licensed under GPL3.0",
       "copyRightText": "CopyRight © 2025-{{year}} SECTL"
+    },
+    "update": {
+      "title": "Software updates",
+      "description": "New versions are downloaded and verified in the background and installed when you quit the app, so you are never interrupted. You can also restart to update at any time.",
+      "unsupported": "In-app updates are not supported on this platform. When a new version is found, download it from the release page.",
+      "status": "Status",
+      "currentVersion": "Current version v{{version}}",
+      "lastChecked": "Last checked {{time}}",
+      "progress": "Download progress",
+      "statusText": {
+        "idle": "Not checked yet",
+        "checking": "Checking…",
+        "up_to_date": "Up to date",
+        "available": "v{{version}} available",
+        "downloading": "Downloading v{{version}}",
+        "ready": "v{{version}} is ready",
+        "error": "Update check failed"
+      },
+      "mandatory": "This version is no longer supported. Please restart to finish updating soon.",
+      "notes": "Release notes",
+      "channel": "Update channel",
+      "channels": {
+        "stable": "Stable",
+        "beta": "Beta"
+      },
+      "source": "Download source",
+      "sources": {
+        "auto": "Automatic",
+        "mirror": "SECTL mirror",
+        "ghproxy": "GitHub proxy",
+        "github": "GitHub direct"
+      },
+      "autoUpdate": "Automatic updates",
+      "autoUpdateHint": "When off, you are only notified about new versions",
+      "checkNow": "Check for updates",
+      "restartNow": "Restart to update",
+      "openDownload": "Go to download",
+      "installConfirmTitle": "Restart and update now?",
+      "installConfirmContent": "SecScore will close and install the new version, then reopen automatically. Finish any unsaved work first.",
+      "installFailed": "Could not start the installer"
     }
   },
   "sidebar": {
@@ -460,7 +500,9 @@
     "getDbStatusFailed": "Failed to get database status",
     "notRemoteMode": "Not in remote database mode, please restart application",
     "dbNotConnected": "Database not connected",
-    "plugins": "Plugins"
+    "plugins": "Plugins",
+    "updateReady": "v{{version}} ready to install",
+    "updateReadyHint": "v{{version}} installs when you quit; or restart to update from Settings"
   },
   "auth": {
     "unlock": "Unlock Permission",

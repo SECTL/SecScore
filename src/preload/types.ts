@@ -184,6 +184,45 @@ export interface WorkspaceState {
   classes: ClassRecord[]
 }
 
+export type UpdateChannel = "stable" | "beta"
+export type UpdateSourcePreference = "auto" | "mirror" | "ghproxy" | "github"
+export type UpdateSource = "mirror" | "ghproxy" | "github"
+export type UpdaterStatus =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "error"
+
+export interface UpdaterState {
+  supported: boolean
+  status: UpdaterStatus
+  currentVersion: string
+  channel: UpdateChannel
+  source: UpdateSourcePreference
+  autoUpdate: boolean
+  available: {
+    version: string
+    tag: string
+    notes: string | null
+    pubDate: string | null
+    mandatory: boolean
+    releaseUrl: string
+  } | null
+  progress: { downloaded: number; total: number | null } | null
+  activeSource: UpdateSource | null
+  lastCheckedAt: string | null
+  error: string | null
+}
+
+export interface UpdaterConfigPatch {
+  channel?: UpdateChannel
+  source?: UpdateSourcePreference
+  autoUpdate?: boolean
+}
+
 const api = {
   workspaceGetState: (): Promise<{ success: boolean; data?: WorkspaceState; message?: string }> =>
     invoke("workspace_get_state"),
@@ -1074,9 +1113,7 @@ const api = {
     }
     message?: string
   }> => invoke("rest_api_generate_token"),
-  quickStudentRemove: (
-    studentId: number
-  ): Promise<{ success: boolean; message?: string }> =>
+  quickStudentRemove: (studentId: number): Promise<{ success: boolean; message?: string }> =>
     invoke("quick_student_remove", { studentId }),
 
   // MCP Server
@@ -1171,6 +1208,20 @@ const api = {
   appQuit: (): Promise<void> => invoke("app_quit"),
   appRestart: (): Promise<void> => invoke("app_restart"),
 
+  // Updater
+  updaterGetState: (): Promise<{ success: boolean; data?: UpdaterState; message?: string }> =>
+    invoke("updater_get_state"),
+  updaterCheck: (): Promise<{ success: boolean; data?: UpdaterState; message?: string }> =>
+    invoke("updater_check"),
+  updaterSetConfig: (
+    patch: UpdaterConfigPatch
+  ): Promise<{ success: boolean; data?: UpdaterState; message?: string }> =>
+    invoke("updater_set_config", { patch }),
+  updaterInstallNow: (): Promise<{ success: boolean; message?: string }> =>
+    invoke("updater_install_now"),
+  onUpdaterState: (callback: (state: UpdaterState) => void): Promise<UnlistenFn> =>
+    listen<UpdaterState>("updater://state", (event) => callback(event.payload)),
+
   // Plugin
   pluginGetAll: (): Promise<{
     success: boolean
@@ -1248,7 +1299,8 @@ const api = {
   },
 }
 
-export const READ_ONLY_CLASS_MESSAGE = "你是该班级的只读成员，不能修改班级数据。如需记分请联系班级管理员调整角色。"
+export const READ_ONLY_CLASS_MESSAGE =
+  "你是该班级的只读成员，不能修改班级数据。如需记分请联系班级管理员调整角色。"
 
 // 当前班级是否只读（viewer）。写操作前检查；短暂缓存避免批量加分时反复查询目录库。
 const READ_ONLY_CACHE_MS = 3000

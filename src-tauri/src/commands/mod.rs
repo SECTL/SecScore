@@ -22,6 +22,7 @@ pub mod student;
 pub mod sync;
 pub mod tag;
 pub mod theme;
+pub mod updater;
 pub mod window;
 pub mod workspace;
 
@@ -49,5 +50,6 @@ pub use student::*;
 pub use sync::*;
 pub use tag::*;
 pub use theme::*;
+pub use updater::*;
 pub use window::*;
 pub use workspace::*;

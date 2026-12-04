@@ -12,10 +12,12 @@ import {
   AppstoreAddOutlined,
   ApartmentOutlined,
   CrownOutlined,
+  CloudDownloadOutlined,
 } from "@ant-design/icons"
 import { useState, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import appLogo from "../assets/logoHD.svg"
+import { useUpdater } from "../hooks/useUpdater"
 
 const { Sider } = Layout
 
@@ -50,6 +52,8 @@ export function Sidebar({
   const [dbStatus, setDbStatus] = useState<DbStatus>({ type: "sqlite", connected: true })
   const [syncLoading, setSyncLoading] = useState(false)
   const [messageApi, contextHolder] = message.useMessage()
+  const { state: updaterState } = useUpdater()
+  const updateReady = updaterState?.status === "ready" && updaterState.available
 
   useEffect(() => {
     loadDbStatus()
@@ -298,6 +302,37 @@ export function Sidebar({
             }}
             items={menuItems}
           />
+        </div>
+      )}
+
+      {!hideMenu && updateReady && (
+        <div
+          role="button"
+          tabIndex={0}
+          title={t("sidebar.updateReadyHint", { version: updaterState?.available?.version })}
+          onClick={() => {
+            if (permission === "admin") onMenuChange("settings")
+          }}
+          style={{
+            margin: "8px",
+            padding: isCollapsedView ? "8px 0" : "8px 10px",
+            borderRadius: "8px",
+            border: "1px solid var(--ss-border-color)",
+            background: "var(--ss-card-bg)",
+            color: "var(--ss-sidebar-text, var(--ss-text-main))",
+            fontSize: "12px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: isCollapsedView ? "center" : "flex-start",
+            gap: "6px",
+            cursor: permission === "admin" ? "pointer" : "default",
+            flexShrink: 0,
+          }}
+        >
+          <CloudDownloadOutlined style={{ color: "var(--ant-color-success, #52c41a)" }} />
+          {!isCollapsedView && (
+            <span>{t("sidebar.updateReady", { version: updaterState?.available?.version })}</span>
+          )}
         </div>
       )}
 

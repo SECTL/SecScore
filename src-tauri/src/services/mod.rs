@@ -8,6 +8,7 @@ pub mod security;
 pub mod settings;
 pub mod storage;
 pub mod theme;
+pub mod updater;
 pub mod workspace;
 
 pub use auth::AuthService;
