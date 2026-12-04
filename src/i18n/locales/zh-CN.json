@@ -1166,5 +1166,10 @@
     "disabledPlugins": "已禁用",
     "noPlugins": "暂无已安装的插件",
     "installedAt": "安装时间"
+  },
+  "header": {
+    "restartToUpdate": "重启以更新",
+    "restartToUpdateHint": "新版本已下载完成，点击立即重启安装",
+    "restartToUpdateFailed": "无法启动安装程序，请退出应用后重新打开再试"
   }
 }

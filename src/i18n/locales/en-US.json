@@ -1153,5 +1153,10 @@
     "disabledPlugins": "Disabled",
     "noPlugins": "No plugins installed",
     "installedAt": "Installed At"
+  },
+  "header": {
+    "restartToUpdate": "Restart to update",
+    "restartToUpdateHint": "The new version has been downloaded. Click to restart and install now.",
+    "restartToUpdateFailed": "Could not start the installer. Quit the app and open it again to retry."
   }
 }

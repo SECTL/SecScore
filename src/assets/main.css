@@ -1817,3 +1817,36 @@ html.platform-macos body {
   font-family: inherit;
   user-select: text;
 }
+
+/* 主窗口标题栏：新版本已下载完成后的「重启以更新」胶囊 */
+.ss-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  margin-left: 6px;
+  padding: 0 9px 0 7px;
+  border: none;
+  border-radius: 999px;
+  background: #52c41a;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background-color 0.2s;
+}
+
+.ss-update-pill:hover {
+  background: #389e0d;
+}
+
+.ss-update-pill:active {
+  background: #237804;
+}
+
+.ss-update-pill .anticon {
+  font-size: 12px;
+}

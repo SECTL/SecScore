@@ -1,5 +1,17 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react"
-import { Layout, Space, Button, Tag, Spin, Avatar, Popover, Progress, Input, QRCode } from "antd"
+import {
+  Layout,
+  Space,
+  Button,
+  Tag,
+  Spin,
+  Avatar,
+  Popover,
+  Progress,
+  Input,
+  QRCode,
+  message,
+} from "antd"
 import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
@@ -8,6 +20,7 @@ import {
   LinkOutlined,
   CopyOutlined,
   FileTextOutlined,
+  SyncOutlined,
 } from "@ant-design/icons"
 import { Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
@@ -16,6 +29,7 @@ import { WorkspaceManager } from "./WorkspaceManager"
 import { sectlAuth } from "../services/sectlAuth"
 import appLogo from "../assets/logoHD.svg"
 import { useIsMobileViewport } from "../hooks/useResponsive"
+import { useUpdater } from "../hooks/useUpdater"
 
 const loadHome = () => import("./Home")
 const loadStudentManager = () => import("./StudentManager")
@@ -128,6 +142,15 @@ export function ContentArea({
   bottomInset = 0,
 }: ContentAreaProps): React.JSX.Element {
   const { t } = useTranslation()
+  const { state: updaterState, installNow } = useUpdater()
+  // 只有下载并验签完成（ready）才提示重启，下载中不打扰
+  const updateReady = updaterState?.status === "ready" && Boolean(updaterState.available)
+  const handleRestartToUpdate = useCallback(async () => {
+    const res = await installNow()
+    if (res && res.success === false) {
+      message.error(res.message || t("header.restartToUpdateFailed"))
+    }
+  }, [installNow, t])
   const isLanBrowser = Boolean((window as any).__SECSCORE_LAN__)
   const isWebClient = Boolean((window as any).__SECSCORE_WEB__)
   const [webUserName, setWebUserName] = useState<string | null>(null)
@@ -880,6 +903,17 @@ export function ContentArea({
             >
               <img src={appLogo} alt="SecScore" style={{ width: "18px", height: "18px" }} />
               <span>SecScore</span>
+              {updateReady && (
+                <button
+                  type="button"
+                  className="ss-update-pill"
+                  title={t("header.restartToUpdateHint")}
+                  onClick={() => void handleRestartToUpdate()}
+                >
+                  <SyncOutlined />
+                  {t("header.restartToUpdate")}
+                </button>
+              )}
             </div>
           )}
         </div>
